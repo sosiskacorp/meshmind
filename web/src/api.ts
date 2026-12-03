@@ -1,5 +1,6 @@
 export interface ModelStatus {
   busy: boolean;
+  requestId?: string;
   model?: string;
   activeUser?: string;
   sourceNode?: string;
@@ -44,6 +45,64 @@ export interface StatusResponse {
   tunnel: TunnelStatus;
 }
 
+export interface Category {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: string;
+}
+
+export interface Topic {
+  id: string;
+  name: string;
+  categoryId: string;
+  createdAt: string;
+}
+
+export interface AuthorSummary {
+  id: string;
+  name: string;
+}
+
+export interface TaxonomyResponse {
+  categories: Category[];
+  topics: Topic[];
+  authors: AuthorSummary[];
+  tags: string[];
+}
+
+export interface MaterialView {
+  id: string;
+  title: string;
+  name: string;
+  relPath: string;
+  ext: string;
+  content: string;
+  hash: string;
+  wordCount: number;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+  lastEditorId: string;
+  lastEditorName: string;
+  updatedAt: string;
+  categoryId: string;
+  categoryName: string;
+  topicId: string;
+  topicName: string;
+  tags: string[];
+}
+
+export interface KBFilterParams {
+  q?: string;
+  categoryId?: string;
+  topicId?: string;
+  authorId?: string;
+  tags?: string[];
+  dateFrom?: string;
+  dateTo?: string;
+}
+
 export interface GraphNode {
   id: string;
   label: string;
@@ -63,17 +122,6 @@ export interface GraphEdge {
 export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
-}
-
-export interface DocumentDetail {
-  id: string;
-  name: string;
-  relPath: string;
-  ext: string;
-  content: string;
-  hash: string;
-  wordCount: number;
-  updatedAt: string;
 }
 
 export interface SearchHit {
@@ -101,11 +149,29 @@ export interface Citation {
   snippet: string;
 }
 
-export interface AskResponse {
+export interface AITurn {
+  id: string;
+  requestId: string;
+  askedBy: string;
+  askedById: string;
+  question: string;
   answer: string;
   provider: string;
   model: string;
   encrypted: boolean;
+  cancelled: boolean;
+  citations?: Citation[];
+  createdAt: string;
+  streaming?: boolean;
+}
+
+export interface AskResponse {
+  requestId: string;
+  answer: string;
+  provider: string;
+  model: string;
+  encrypted: boolean;
+  cancelled: boolean;
   citations: Citation[];
 }
 
@@ -121,9 +187,24 @@ export interface VaultFile {
 export interface ChatMessage {
   id: string;
   sender: string;
+  senderId?: string;
   text: string;
   encrypted: boolean;
   createdAt: string;
+}
+
+function buildFilterQS(f?: KBFilterParams): string {
+  if (!f) return "";
+  const p = new URLSearchParams();
+  if (f.q?.trim()) p.set("q", f.q.trim());
+  if (f.categoryId) p.set("categoryId", f.categoryId);
+  if (f.topicId) p.set("topicId", f.topicId);
+  if (f.authorId) p.set("authorId", f.authorId);
+  if (f.tags && f.tags.length > 0) p.set("tags", f.tags.join(","));
+  if (f.dateFrom) p.set("dateFrom", f.dateFrom);
+  if (f.dateTo) p.set("dateTo", f.dateTo);
+  const s = p.toString();
+  return s ? `?${s}` : "";
 }
 
 export async function getStatus(): Promise<StatusResponse> {
@@ -132,15 +213,86 @@ export async function getStatus(): Promise<StatusResponse> {
   return r.json();
 }
 
-export async function getGraph(): Promise<GraphData> {
-  const r = await fetch("/api/graph");
+export async function getGraph(filters?: KBFilterParams): Promise<GraphData> {
+  const r = await fetch(`/api/graph${buildFilterQS(filters)}`);
   if (!r.ok) throw new Error("Failed to load graph");
   return r.json();
 }
 
-export async function getDocument(id: string): Promise<DocumentDetail> {
-  const r = await fetch(`/api/docs/${encodeURIComponent(id)}`);
-  if (!r.ok) throw new Error("Document not found");
+export async function getTaxonomy(): Promise<TaxonomyResponse> {
+  const r = await fetch("/api/kb/taxonomy");
+  if (!r.ok) throw new Error("Failed to load taxonomy");
+  return r.json();
+}
+
+export async function getMaterials(filters?: KBFilterParams): Promise<MaterialView[]> {
+  const r = await fetch(`/api/kb/materials${buildFilterQS(filters)}`);
+  if (!r.ok) return [];
+  return r.json();
+}
+
+export async function createCategory(name: string, color = "#38bdf8"): Promise<Category> {
+  const r = await fetch("/api/kb/categories", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, color })
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function createTopic(name: string, categoryId: string): Promise<Topic> {
+  const r = await fetch("/api/kb/topics", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, categoryId })
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function createMaterial(payload: {
+  title: string;
+  content: string;
+  categoryId: string;
+  topicId: string;
+  tags: string[];
+  authorId: string;
+  authorName: string;
+}): Promise<MaterialView> {
+  const r = await fetch("/api/kb/materials", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function updateMaterial(
+  id: string,
+  payload: {
+    title: string;
+    content: string;
+    categoryId: string;
+    topicId: string;
+    tags: string[];
+    editorId: string;
+    editorName: string;
+  }
+): Promise<MaterialView> {
+  const r = await fetch(`/api/kb/materials/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function syncKBWithPeers(): Promise<{ merged: number }> {
+  const r = await fetch("/api/sync/pull", { method: "POST" });
+  if (!r.ok) return { merged: 0 };
   return r.json();
 }
 
@@ -161,18 +313,46 @@ export async function getAIModels(): Promise<{
   return r.json();
 }
 
+export async function getAIHistory(): Promise<AITurn[]> {
+  const r = await fetch("/api/ai/history");
+  if (!r.ok) return [];
+  return r.json();
+}
+
 export async function askRAG(
   question: string,
   model: string,
   peerId: string,
-  userName: string
+  userName: string,
+  userId: string,
+  requestId: string
 ): Promise<AskResponse> {
   const r = await fetch("/api/ai/ask", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, model, peerId, userName })
+    body: JSON.stringify({ question, model, peerId, userName, userId, requestId })
   });
   if (!r.ok) throw new Error("AI request failed");
+  return r.json();
+}
+
+export async function cancelAIRequest(requestId: string): Promise<{ cancelled: boolean }> {
+  const r = await fetch("/api/ai/cancel", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ requestId })
+  });
+  if (!r.ok) return { cancelled: false };
+  return r.json();
+}
+
+export async function importBackupDB(jsonText: string): Promise<{ ok: boolean; documents: number }> {
+  const r = await fetch("/api/import/db", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: jsonText
+  });
+  if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
 
@@ -188,11 +368,6 @@ export async function connectPeer(address: string): Promise<Peer> {
     body: JSON.stringify({ address })
   });
   if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
-
-export async function getTunnelStatus(): Promise<TunnelStatus> {
-  const r = await fetch("/api/tunnel/status");
   return r.json();
 }
 

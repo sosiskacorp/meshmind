@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,7 +21,9 @@ import (
 	"meshmind/internal/crypto"
 	"meshmind/internal/discovery"
 	"meshmind/internal/indexer"
+	"meshmind/internal/kb"
 	"meshmind/internal/search"
+	"meshmind/internal/store"
 	filesync "meshmind/internal/sync"
 	"meshmind/internal/tunnel"
 	webui "meshmind/web"
@@ -29,7 +32,10 @@ import (
 type Server struct {
 	port      int
 	lanIP     string
+	vaultDir  string
 	identity  *crypto.Identity
+	store     *store.Store
+	kb        *kb.Manager
 	discovery *discovery.Manager
 	indexer   *indexer.Indexer
 	search    *search.Engine
@@ -42,21 +48,14 @@ type Server struct {
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]bool
-	chatMu    sync.RWMutex
-	chatLog   []ChatMessage
-}
-
-type ChatMessage struct {
-	ID        string    `json:"id"`
-	Sender    string    `json:"sender"`
-	Text      string    `json:"text"`
-	Encrypted bool      `json:"encrypted"`
-	CreatedAt time.Time `json:"createdAt"`
 }
 
 func New(
 	port int,
+	vaultDir string,
 	identity *crypto.Identity,
+	st *store.Store,
+	kbMgr *kb.Manager,
 	disc *discovery.Manager,
 	idx *indexer.Indexer,
 	eng *search.Engine,
@@ -70,7 +69,10 @@ func New(
 	return &Server{
 		port:      port,
 		lanIP:     detectLanIP(),
+		vaultDir:  vaultDir,
 		identity:  identity,
+		store:     st,
+		kb:        kbMgr,
 		discovery: disc,
 		indexer:   idx,
 		search:    eng,
@@ -81,15 +83,6 @@ func New(
 		webDir:    webDir,
 		embedded:  embeddedDist,
 		wsClients: make(map[*websocket.Conn]bool),
-		chatLog: []ChatMessage{
-			{
-				ID:        "boot-1",
-				Sender:    "MeshMind",
-				Text:      "Узел MeshMind запущен. Поддерживаются LAN Wi-Fi, VPN (Tailscale/ZeroTier) и удалённый доступ через туннель.",
-				Encrypted: true,
-				CreatedAt: time.Now(),
-			},
-		},
 	}
 }
 
@@ -119,15 +112,41 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/docs/", s.handleDocByID)
 	mux.HandleFunc("/api/search", s.handleSearch)
 	mux.HandleFunc("/api/graph", s.handleGraph)
+
+	// Knowledge Base & Categorization
+	mux.HandleFunc("/api/kb/taxonomy", s.handleKBTaxonomy)
+	mux.HandleFunc("/api/kb/categories", s.handleKBCategories)
+	mux.HandleFunc("/api/kb/topics", s.handleKBTopics)
+	mux.HandleFunc("/api/kb/materials", s.handleKBMaterials)
+	mux.HandleFunc("/api/kb/materials/", s.handleKBMaterialByID)
+
+	// P2P KB Sync
+	mux.HandleFunc("/api/sync/bundle", s.handleSyncBundle)
+	mux.HandleFunc("/api/sync/push", s.handleSyncPush)
+	mux.HandleFunc("/api/sync/pull", s.handleSyncPull)
+
+	// Peers & Files
 	mux.HandleFunc("/api/peers", s.handlePeers)
 	mux.HandleFunc("/api/peers/connect", s.handlePeerConnect)
 	mux.HandleFunc("/api/files", s.handleFiles)
 	mux.HandleFunc("/api/files/upload", s.handleFileUpload)
 	mux.HandleFunc("/api/files/", s.handleFileDownload)
+
+	// AI, Streaming, History & Cancellation
 	mux.HandleFunc("/api/ai/models", s.handleAIModels)
 	mux.HandleFunc("/api/ai/status", s.handleAIStatus)
+	mux.HandleFunc("/api/ai/history", s.handleAIHistory)
 	mux.HandleFunc("/api/ai/ask", s.handleAIAsk)
+	mux.HandleFunc("/api/ai/cancel", s.handleAICancel)
 	mux.HandleFunc("/api/ai/proxy", s.handleAIProxy)
+
+	// Backups & Exports
+	mux.HandleFunc("/api/export/db", s.handleExportDB)
+	mux.HandleFunc("/api/export/chat", s.handleExportChat)
+	mux.HandleFunc("/api/export/ai-history", s.handleExportAIHistory)
+	mux.HandleFunc("/api/import/db", s.handleImportDB)
+
+	// Tunnel, Chat & QR
 	mux.HandleFunc("/api/tunnel/status", s.handleTunnelStatus)
 	mux.HandleFunc("/api/tunnel/start", s.handleTunnelStart)
 	mux.HandleFunc("/api/tunnel/stop", s.handleTunnelStop)
@@ -139,6 +158,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", s.handleStatic)
 
 	return withCORS(mux)
+}
+
+func parseFilterParams(r *http.Request) kb.FilterParams {
+	q := r.URL.Query()
+	var tags []string
+	if rawTags := strings.TrimSpace(q.Get("tags")); rawTags != "" {
+		for _, t := range strings.Split(rawTags, ",") {
+			if c := strings.TrimSpace(t); c != "" {
+				tags = append(tags, c)
+			}
+		}
+	}
+	return kb.FilterParams{
+		Query:      strings.TrimSpace(q.Get("q")),
+		CategoryID: strings.TrimSpace(q.Get("categoryId")),
+		TopicID:    strings.TrimSpace(q.Get("topicId")),
+		AuthorID:   strings.TrimSpace(q.Get("authorId")),
+		Tags:       tags,
+		DateFrom:   strings.TrimSpace(q.Get("dateFrom")),
+		DateTo:     strings.TrimSpace(q.Get("dateTo")),
+	}
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +226,10 @@ func (s *Server) handleDocs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDocByID(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/docs/")
+	if mat, ok := s.kb.GetMaterial(id); ok {
+		writeJSON(w, http.StatusOK, mat)
+		return
+	}
 	doc, ok := s.indexer.GetDocument(id)
 	if !ok {
 		http.Error(w, "document not found", http.StatusNotFound)
@@ -204,7 +248,204 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.search.Graph())
+	params := parseFilterParams(r)
+	filtered := s.kb.FilterMaterials(params)
+	fullGraph := s.search.Graph()
+	writeJSON(w, http.StatusOK, kb.FilterGraph(fullGraph, filtered))
+}
+
+func (s *Server) handleKBTaxonomy(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.kb.Taxonomy())
+}
+
+func (s *Server) handleKBCategories(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	cat, err := s.kb.CreateCategory(req.Name, req.Color)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.BroadcastEvent("kb_updated", map[string]string{"kind": "category", "id": cat.ID})
+	go s.pushBundleToPeers()
+	writeJSON(w, http.StatusOK, cat)
+}
+
+func (s *Server) handleKBTopics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Name       string `json:"name"`
+		CategoryID string `json:"categoryId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	top, err := s.kb.CreateTopic(req.Name, req.CategoryID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.BroadcastEvent("kb_updated", map[string]string{"kind": "topic", "id": top.ID})
+	go s.pushBundleToPeers()
+	writeJSON(w, http.StatusOK, top)
+}
+
+func (s *Server) handleKBMaterials(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		params := parseFilterParams(r)
+		list := s.kb.FilterMaterials(params)
+		if list == nil {
+			list = []kb.MaterialView{}
+		}
+		writeJSON(w, http.StatusOK, list)
+	case http.MethodPost:
+		var req kb.CreateMaterialReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		mat, err := s.kb.CreateMaterial(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{
+			"kind":   "material_created",
+			"id":     mat.ID,
+			"title":  mat.Title,
+			"author": mat.AuthorName,
+		})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, mat)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleKBMaterialByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/kb/materials/")
+	switch r.Method {
+	case http.MethodGet:
+		mat, ok := s.kb.GetMaterial(id)
+		if !ok {
+			http.Error(w, "material not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, mat)
+	case http.MethodPut:
+		var req kb.UpdateMaterialReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		mat, err := s.kb.UpdateMaterial(id, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{
+			"kind":   "material_updated",
+			"id":     mat.ID,
+			"title":  mat.Title,
+			"editor": mat.LastEditorName,
+		})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, mat)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleSyncBundle(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.kb.BuildSyncBundle(s.discovery.Self().ID))
+}
+
+func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var bundle kb.SyncBundle
+	if err := json.NewDecoder(r.Body).Decode(&bundle); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	merged, err := s.kb.MergeSyncBundle(bundle)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if merged > 0 {
+		s.BroadcastEvent("kb_updated", map[string]any{"kind": "sync", "merged": merged})
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"merged": merged})
+}
+
+func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	merged := s.pullAndPushAllPeers()
+	writeJSON(w, http.StatusOK, map[string]int{"merged": merged})
+}
+
+func (s *Server) pushBundleToPeers() {
+	peers := s.discovery.Peers()
+	if len(peers) == 0 {
+		return
+	}
+	raw, err := json.Marshal(s.kb.BuildSyncBundle(s.discovery.Self().ID))
+	if err != nil {
+		return
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	for _, p := range peers {
+		url := discovery.ResolvePeerURL(p) + "/api/sync/push"
+		resp, err := client.Post(url, "application/json", bytes.NewReader(raw))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+}
+
+func (s *Server) pullAndPushAllPeers() int {
+	peers := s.discovery.Peers()
+	client := &http.Client{Timeout: 4 * time.Second}
+	totalMerged := 0
+	for _, p := range peers {
+		base := discovery.ResolvePeerURL(p)
+		resp, err := client.Get(base + "/api/sync/bundle")
+		if err == nil {
+			var bundle kb.SyncBundle
+			if json.NewDecoder(resp.Body).Decode(&bundle) == nil {
+				if n, mErr := s.kb.MergeSyncBundle(bundle); mErr == nil {
+					totalMerged += n
+				}
+			}
+			_ = resp.Body.Close()
+		}
+	}
+	s.pushBundleToPeers()
+	if totalMerged > 0 {
+		s.BroadcastEvent("kb_updated", map[string]any{"kind": "sync", "merged": totalMerged})
+	}
+	return totalMerged
 }
 
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +472,7 @@ func (s *Server) handlePeerConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	go s.pullAndPushAllPeers()
 	writeJSON(w, http.StatusOK, peer)
 }
 
@@ -295,16 +537,26 @@ func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.tracker.Status())
 }
 
+func (s *Server) handleAIHistory(w http.ResponseWriter, r *http.Request) {
+	hist := s.store.AIHistory()
+	if hist == nil {
+		hist = []store.AITurn{}
+	}
+	writeJSON(w, http.StatusOK, hist)
+}
+
 func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
-		Question string `json:"question"`
-		Model    string `json:"model"`
-		PeerID   string `json:"peerId"`
-		UserName string `json:"userName"`
+		RequestID string `json:"requestId"`
+		Question  string `json:"question"`
+		Model     string `json:"model"`
+		PeerID    string `json:"peerId"`
+		UserName  string `json:"userName"`
+		UserID    string `json:"userId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
@@ -319,6 +571,14 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	userName := strings.TrimSpace(req.UserName)
 	if userName == "" {
 		userName = s.discovery.Self().Name
+	}
+	userID := strings.TrimSpace(req.UserID)
+	if userID == "" {
+		userID = s.discovery.Self().ID
+	}
+	reqID := strings.TrimSpace(req.RequestID)
+	if reqID == "" {
+		reqID = fmt.Sprintf("ai-%d", time.Now().UnixNano())
 	}
 
 	hits := s.search.Search(q, 4)
@@ -340,8 +600,72 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp := s.ollama.AnswerWithRAG(userName, s.discovery.Self().Name, q, req.Model, hits, s.identity, remoteURL, remotePub, s.tracker)
+	turnID := fmt.Sprintf("turn-%d", time.Now().UnixNano())
+	initialTurn := store.AITurn{
+		ID:        turnID,
+		RequestID: reqID,
+		AskedBy:   userName,
+		AskedByID: userID,
+		Question:  q,
+		Answer:    "",
+		Provider:  "Ollama",
+		Model:     req.Model,
+		CreatedAt: time.Now(),
+	}
+	s.BroadcastEvent("ai_turn_started", initialTurn)
+
+	resp := s.ollama.AnswerWithRAG(
+		r.Context(),
+		reqID,
+		userName,
+		s.discovery.Self().Name,
+		q,
+		req.Model,
+		hits,
+		s.identity,
+		remoteURL,
+		remotePub,
+		s.tracker,
+		func(delta string) {
+			s.BroadcastEvent("ai_stream", map[string]string{
+				"id":        turnID,
+				"requestId": reqID,
+				"delta":     delta,
+			})
+		},
+	)
+
+	finalTurn := store.AITurn{
+		ID:        turnID,
+		RequestID: reqID,
+		AskedBy:   userName,
+		AskedByID: userID,
+		Question:  q,
+		Answer:    resp.Answer,
+		Provider:  resp.Provider,
+		Model:     resp.Model,
+		Encrypted: resp.Encrypted,
+		Cancelled: resp.Cancelled,
+		Citations: resp.Citations,
+		CreatedAt: initialTurn.CreatedAt,
+	}
+	_ = s.store.UpsertAITurn(finalTurn)
+	s.BroadcastEvent("ai_turn_completed", finalTurn)
+
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAICancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		RequestID string `json:"requestId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	cancelled := s.tracker.Cancel(strings.TrimSpace(req.RequestID))
+	writeJSON(w, http.StatusOK, map[string]bool{"cancelled": cancelled})
 }
 
 func (s *Server) handleAIProxy(w http.ResponseWriter, r *http.Request) {
@@ -370,8 +694,12 @@ func (s *Server) handleAIProxy(w http.ResponseWriter, r *http.Request) {
 		sender = "Удалённый пользователь"
 	}
 
-	release := s.tracker.Acquire(sender, "WAN/LAN Peer", payload.Model)
-	ans, err := s.ollama.Chat(payload.Model, payload.SystemPrompt, payload.UserPrompt)
+	reqCtx, release, err := s.tracker.Acquire(r.Context(), payload.RequestID, sender, "WAN/LAN Peer", payload.Model)
+	if err != nil {
+		http.Error(w, "request cancelled", http.StatusRequestTimeout)
+		return
+	}
+	ans, err := s.ollama.ChatStream(reqCtx, payload.Model, payload.SystemPrompt, payload.UserPrompt, nil)
 	release()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -384,6 +712,71 @@ func (s *Server) handleAIProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"encryptedReply": encReply})
+}
+
+func (s *Server) handleExportDB(w http.ResponseWriter, r *http.Request) {
+	snap := s.indexer.Snapshot()
+	s.kb.ReconcileWithDocs(snap.Docs)
+	docs := make([]store.BackupDocument, 0, len(snap.Docs))
+	for _, d := range snap.Docs {
+		docs = append(docs, store.BackupDocument{
+			RelPath: d.RelPath,
+			Content: d.Content,
+		})
+	}
+	bundle := store.BackupBundle{
+		DB:        s.store.Snapshot(),
+		Documents: docs,
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="meshmind_backup.json"`)
+	_ = json.NewEncoder(w).Encode(bundle)
+}
+
+func (s *Server) handleExportChat(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="meshmind_chat.md"`)
+	_, _ = w.Write([]byte(s.store.ExportChatMarkdown()))
+}
+
+func (s *Server) handleExportAIHistory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="meshmind_ai_history.md"`)
+	_, _ = w.Write([]byte(s.store.ExportAIHistoryMarkdown()))
+}
+
+func (s *Server) handleImportDB(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var bundle store.BackupBundle
+	if err := json.NewDecoder(r.Body).Decode(&bundle); err != nil {
+		http.Error(w, "invalid backup json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	for _, d := range bundle.Documents {
+		cleanRel := filepath.ToSlash(filepath.Clean(d.RelPath))
+		if cleanRel == "" || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
+			continue
+		}
+		diskPath := filepath.Join(s.vaultDir, filepath.FromSlash(cleanRel))
+		if os.MkdirAll(filepath.Dir(diskPath), 0o755) == nil {
+			_ = os.WriteFile(diskPath, []byte(d.Content), 0o644)
+		}
+	}
+	if err := s.store.ReplaceAll(bundle.DB); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_, _ = s.indexer.ScanOnce()
+	s.BroadcastEvent("kb_updated", map[string]string{"kind": "import"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"documents": len(bundle.Documents),
+		"chats":     len(bundle.DB.ChatLog),
+		"aiTurns":   len(bundle.DB.AIHistory),
+	})
 }
 
 func (s *Server) handleTunnelStatus(w http.ResponseWriter, r *http.Request) {
@@ -432,9 +825,7 @@ func (s *Server) handleTunnelCustom(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleChatHistory(w http.ResponseWriter, r *http.Request) {
-	s.chatMu.RLock()
-	defer s.chatMu.RUnlock()
-	writeJSON(w, http.StatusOK, s.chatLog)
+	writeJSON(w, http.StatusOK, s.store.ChatHistory())
 }
 
 func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {
@@ -485,9 +876,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var incoming struct {
-			Type   string `json:"type"`
-			Sender string `json:"sender"`
-			Text   string `json:"text"`
+			Type     string `json:"type"`
+			Sender   string `json:"sender"`
+			SenderID string `json:"senderId"`
+			Text     string `json:"text"`
 		}
 		if err := json.Unmarshal(msgBytes, &incoming); err != nil {
 			continue
@@ -497,19 +889,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if sender == "" {
 				sender = s.discovery.Self().Name
 			}
-			msg := ChatMessage{
+			msg := store.ChatMessage{
 				ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
 				Sender:    sender,
+				SenderID:  strings.TrimSpace(incoming.SenderID),
 				Text:      strings.TrimSpace(incoming.Text),
 				Encrypted: true,
 				CreatedAt: time.Now(),
 			}
-			s.chatMu.Lock()
-			s.chatLog = append(s.chatLog, msg)
-			if len(s.chatLog) > 100 {
-				s.chatLog = s.chatLog[len(s.chatLog)-100:]
-			}
-			s.chatMu.Unlock()
+			_ = s.store.AppendChat(msg)
 			s.BroadcastEvent("chat", msg)
 		}
 	}
@@ -521,7 +909,6 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		clean = "index.html"
 	}
 
-	// Prefer explicit disk --web directory if present (useful during development)
 	if s.webDir != "" {
 		diskPath := filepath.Join(s.webDir, filepath.FromSlash(clean))
 		if info, err := os.Stat(diskPath); err == nil && !info.IsDir() {
@@ -530,7 +917,6 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Fall back to embedded cross-platform SPA bundle
 	if s.embedded != nil {
 		if _, err := fs.Stat(s.embedded, clean); err == nil {
 			http.FileServer(http.FS(s.embedded)).ServeHTTP(w, r)
@@ -555,7 +941,7 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

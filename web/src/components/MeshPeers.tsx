@@ -33,6 +33,7 @@ interface Props {
   userName: string;
   onSendChat: (text: string) => void;
   onRefresh: () => void;
+  onOpenGuide: () => void;
 }
 
 export const MeshPeers: React.FC<Props> = ({
@@ -45,7 +46,8 @@ export const MeshPeers: React.FC<Props> = ({
   tunnel,
   userName,
   onSendChat,
-  onRefresh
+  onRefresh,
+  onOpenGuide
 }) => {
   const [peerAddr, setPeerAddr] = useState("");
   const [connectErr, setConnectErr] = useState("");
@@ -121,23 +123,22 @@ export const MeshPeers: React.FC<Props> = ({
 
   return (
     <div className="mesh-layout">
-      {/* Left: Remote WAN Access + Peers + File Vault */}
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        {/* No-Shared-Wi-Fi Access Card */}
         <div className="card list-stack">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
               <Globe size={16} color="var(--accent)" />
               Доступ без общего Wi-Fi (WAN / VPN)
             </h3>
-            <button
-              className="btn sm"
-              type="button"
-              onClick={() => handleCopy(remoteInviteUrl)}
-            >
-              {copiedUrl ? <Check size={13} color="var(--green)" /> : <Copy size={13} />}
-              {copiedUrl ? "Скопировано" : "Копировать ссылку"}
-            </button>
+            <div className="row-gap">
+              <button className="btn sm" type="button" onClick={onOpenGuide}>
+                Как настроить?
+              </button>
+              <button className="btn sm" type="button" onClick={() => handleCopy(remoteInviteUrl)}>
+                {copiedUrl ? <Check size={13} color="var(--green)" /> : <Copy size={13} />}
+                {copiedUrl ? "Скопировано" : "Копировать"}
+              </button>
+            </div>
           </div>
 
           <div className="wan-box">
@@ -153,28 +154,18 @@ export const MeshPeers: React.FC<Props> = ({
 
           <div className="row-gap" style={{ flexWrap: "wrap" }}>
             {!tunnel.active ? (
-              <button
-                className="btn primary sm"
-                type="button"
-                disabled={tunnelBusy}
-                onClick={handleStartTunnel}
-              >
+              <button className="btn primary sm" type="button" disabled={tunnelBusy} onClick={handleStartTunnel}>
                 {tunnelBusy ? "Запуск..." : "Запустить Cloudflare Tunnel (0 ₽)"}
               </button>
             ) : (
-              <button
-                className="btn sm"
-                type="button"
-                disabled={tunnelBusy}
-                onClick={handleStopTunnel}
-              >
+              <button className="btn sm" type="button" disabled={tunnelBusy} onClick={handleStopTunnel}>
                 Остановить туннель
               </button>
             )}
             <span className="mono">
               {tunnel.cloudflaredInstalled
-                ? "cloudflared найден в системе"
-                : "cloudflared не установлен (доступны Tailscale / ZeroTier / свой URL)"}
+                ? "cloudflared найден — готов к 1-клик запуску"
+                : "Нет cloudflared — нажмите «Как настроить?» для пошагового гайда"}
             </span>
           </div>
 
@@ -191,7 +182,6 @@ export const MeshPeers: React.FC<Props> = ({
           </form>
         </div>
 
-        {/* Peers Card */}
         <div className="card list-stack">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
@@ -253,7 +243,6 @@ export const MeshPeers: React.FC<Props> = ({
           {connectErr && <div style={{ color: "var(--red)", fontSize: 12 }}>{connectErr}</div>}
         </div>
 
-        {/* File Vault */}
         <div className="card list-stack">
           <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
             <HardDriveUpload size={16} color="var(--green)" />
@@ -263,11 +252,7 @@ export const MeshPeers: React.FC<Props> = ({
           <label className="dropzone">
             <strong>{uploading ? "Передача и хеширование..." : "Загрузить файл в общую комнату"}</strong>
             <div className="mono">Потоковая запись + проверка контрольной суммы SHA-256</div>
-            <input
-              type="file"
-              hidden
-              onChange={(e) => handleUpload(e.target.files?.[0])}
-            />
+            <input type="file" hidden onChange={(e) => handleUpload(e.target.files?.[0])} />
           </label>
 
           {files.map((f) => (
@@ -289,17 +274,16 @@ export const MeshPeers: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Right: Live WebSocket Room Chat */}
-      <div className="card chat-box" style={{ height: "100%", minHeight: 540 }}>
+      <div className="card chat-box" style={{ height: "100%", minHeight: 560 }}>
         <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
           <MessageSquare size={16} color="var(--accent-2)" />
-          P2P-чат комнаты (WebSocket)
+          P2P-чат комнаты (сохраняется в БД)
         </h3>
 
         <div className="chat-messages">
           {chatLog.map((m) => (
             <div className={`msg ${m.sender === (userName || selfNode.name) ? "user" : "assistant"}`} key={m.id}>
-              <div style={{ fontSize: 11, opacity: 0.78, marginBottom: 3, fontWeight: 700 }}>{m.sender}</div>
+              <div className="msg-author">{m.sender}</div>
               <div>{m.text}</div>
             </div>
           ))}

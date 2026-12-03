@@ -15,8 +15,10 @@ import (
 	"meshmind/internal/crypto"
 	"meshmind/internal/discovery"
 	"meshmind/internal/indexer"
+	"meshmind/internal/kb"
 	"meshmind/internal/search"
 	"meshmind/internal/server"
+	"meshmind/internal/store"
 	filesync "meshmind/internal/sync"
 	"meshmind/internal/tunnel"
 )
@@ -30,7 +32,7 @@ func main() {
 	port := flag.Int("port", 8765, "HTTP/WebSocket server port")
 	nodeName := flag.String("name", hostname, "Visible node name")
 	vaultDir := flag.String("vault", "./demo-vault", "Knowledge directory to index")
-	fileShareDir := flag.String("files", "./data/vault", "Shared file vault directory")
+	dataDir := flag.String("data", "./data", "Persistent database & shared files directory")
 	ollamaURL := flag.String("ollama", "http://127.0.0.1:11434", "Local Ollama API URL")
 	webDir := flag.String("web", "", "Optional external frontend directory (defaults to embedded UI)")
 	flag.Parse()
@@ -44,10 +46,17 @@ func main() {
 	hasOllama, models := ollamaClient.DetectModels()
 
 	absVault, _ := filepath.Abs(*vaultDir)
-	absFiles, _ := filepath.Abs(*fileShareDir)
+	absData, _ := filepath.Abs(*dataDir)
+	absFiles := filepath.Join(absData, "vault")
+	dbPath := filepath.Join(absData, "meshmind_db.json")
 	absWeb := ""
 	if *webDir != "" {
 		absWeb, _ = filepath.Abs(*webDir)
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		log.Fatalf("init db store: %v", err)
 	}
 
 	fileVault, err := filesync.NewFileVault(absFiles)
@@ -58,25 +67,29 @@ func main() {
 	searchEng := search.NewEngine()
 	var srv *server.Server
 	var disc *discovery.Manager
+	var kbMgr *kb.Manager
 
-	tracker := ai.NewInferenceTracker(func(st ai.ModelStatus) {
+	tracker := ai.NewInferenceTracker(func(stModel ai.ModelStatus) {
 		if disc != nil {
 			ok, m := ollamaClient.DetectModels()
-			disc.UpdateSelf(ok, m, st)
+			disc.UpdateSelf(ok, m, stModel)
 		}
 		if srv != nil {
-			srv.BroadcastEvent("model_status", st)
+			srv.BroadcastEvent("model_status", stModel)
 		}
 	})
 
-	tun := tunnel.NewManager(*port, func(st tunnel.Status) {
+	tun := tunnel.NewManager(*port, func(stTun tunnel.Status) {
 		if srv != nil {
-			srv.BroadcastEvent("tunnel_updated", st)
+			srv.BroadcastEvent("tunnel_updated", stTun)
 		}
 	})
 
 	idx := indexer.New(absVault, func(snap indexer.Snapshot) {
 		searchEng.Rebuild(snap)
+		if kbMgr != nil {
+			kbMgr.ReconcileWithDocs(snap.Docs)
+		}
 		if srv != nil {
 			srv.BroadcastEvent("graph_updated", map[string]int{
 				"docs":   len(snap.Docs),
@@ -87,6 +100,8 @@ func main() {
 	if _, err := idx.ScanOnce(); err != nil {
 		log.Fatalf("initial scan: %v", err)
 	}
+
+	kbMgr = kb.NewManager(absVault, st, idx)
 
 	initModelStatus := tracker.Status()
 	selfPeer := discovery.Peer{
@@ -108,7 +123,7 @@ func main() {
 		}
 	})
 
-	srv = server.New(*port, id, disc, idx, searchEng, ollamaClient, tracker, tun, fileVault, absWeb)
+	srv = server.New(*port, absVault, id, st, kbMgr, disc, idx, searchEng, ollamaClient, tracker, tun, fileVault, absWeb)
 
 	stopCh := make(chan struct{})
 	idx.StartWatcher(3*time.Second, stopCh)

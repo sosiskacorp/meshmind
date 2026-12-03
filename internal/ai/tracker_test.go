@@ -1,12 +1,14 @@
 package ai
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 )
 
-func TestInferenceTrackerFIFOAndUserTracking(t *testing.T) {
+func TestInferenceTrackerFIFOAndCancellation(t *testing.T) {
 	var mu sync.Mutex
 	var events []ModelStatus
 
@@ -20,36 +22,53 @@ func TestInferenceTrackerFIFOAndUserTracking(t *testing.T) {
 		t.Fatalf("expected initial idle status, got %+v", st)
 	}
 
-	releaseFirst := tracker.Acquire("Санёк", "HOME-PC", "qwen3.5:9b")
+	ctx1, releaseFirst, err := tracker.Acquire(context.Background(), "req-1", "Санёк", "HOME-PC", "qwen3.5:9b")
+	if err != nil {
+		t.Fatalf("Acquire 1 failed: %v", err)
+	}
 	st := tracker.Status()
-	if !st.Busy || st.ActiveUser != "Санёк" || st.Model != "qwen3.5:9b" {
+	if !st.Busy || st.ActiveUser != "Санёк" || st.RequestID != "req-1" {
 		t.Fatalf("unexpected active status: %+v", st)
 	}
 
 	secondAcquired := make(chan func(), 1)
 	go func() {
-		rel := tracker.Acquire("Семён", "Laptop-2", "qwen3.5:9b")
-		secondAcquired <- rel
+		_, rel, err := tracker.Acquire(context.Background(), "req-2", "Семён", "Laptop-2", "qwen3.5:9b")
+		if err == nil {
+			secondAcquired <- rel
+		}
 	}()
 
-	// Wait briefly until Semyon is queued
+	thirdErr := make(chan error, 1)
+	go func() {
+		_, _, err := tracker.Acquire(context.Background(), "req-3", "Гость", "Phone", "qwen3.5:9b")
+		thirdErr <- err
+	}()
+
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if tracker.Status().QueueLength == 1 {
+		if tracker.Status().QueueLength == 2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	queued := tracker.Status()
-	if queued.QueueLength != 1 || len(queued.QueueUsers) != 1 || queued.QueueUsers[0] != "Семён" {
-		t.Fatalf("expected Semyon in queue, got %+v", queued)
+	// Cancel req-3 while it is queued
+	if !tracker.Cancel("req-3") {
+		t.Fatal("expected Cancel(req-3) to return true")
+	}
+	if err := <-thirdErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for req-3, got %v", err)
 	}
 
+	// Cancel active req-1 and verify ctx1 is cancelled immediately
+	if !tracker.Cancel("req-1") {
+		t.Fatal("expected Cancel(req-1) to return true")
+	}
 	select {
-	case <-secondAcquired:
-		t.Fatal("second caller acquired lock before first released")
-	default:
+	case <-ctx1.Done():
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("expected ctx1 to cancel immediately")
 	}
 
 	releaseFirst()
