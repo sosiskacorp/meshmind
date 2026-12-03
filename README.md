@@ -8,7 +8,7 @@
 
 - **Кроссплатформенный единый бинарник (`//go:embed`, `CGO_ENABLED=0`):**
   - Встроенный фронтенд компилируется внутрь одного исполняемого файла для **Windows**, **Linux** и **macOS (Intel / Apple Silicon)**.
-  - Скрипты сборки `scripts/build-all.ps1`, `scripts/build-all.sh` и CI-пайплайн в `.github/workflows/ci.yml`.
+  - Скрипты кросс-компиляции: `scripts/build-all.ps1` и `scripts/build-all.sh`.
 - **Работа без общего Wi-Fi (LAN + WAN / VPN):**
   - **LAN:** автообнаружение узлов по UDP (`48291`) и QR-код для смартфона.
   - **WAN / Разные сети:** встроенный запуск **Cloudflare Quick Tunnel** (`trycloudflare.com`, 0 ₽, без регистрации), автоопределение **Tailscale / ZeroTier**, ручной ввод внешнего `HTTPS`-URL и прямое сопряжение удалённых узлов.
@@ -72,6 +72,5 @@ meshmind/
 ├── web/
 │   ├── embed.go                  # //go:embed all:dist
 │   └── src/                      # React + TypeScript + Vite (4 темы, подсветка, статусы)
-├── scripts/                      # Кроссплатформенные скрипты сборки
-└── .github/workflows/ci.yml      # Автотесты и сборка Windows/Linux/macOS
+└── scripts/                      # Кроссплатформенные скрипты сборки
 ```
