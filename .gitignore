@@ -1,0 +1,7 @@
+meshmind.exe
+*.exe~
+data/
+web/node_modules/
+web/dist/
+.DS_Store
+Thumbs.db
