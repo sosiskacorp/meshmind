@@ -4,39 +4,48 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  Check,
   Copy,
   Cpu,
   Download,
   Network,
   Palette,
-  QrCode,
   Search,
   Share2,
   Shield,
-  User
+  User,
+  UserPlus
 } from "lucide-react";
 import {
   AITurn,
   ChatMessage,
+  ConnectInfo,
   GraphData,
   KBFilterParams,
   MaterialView,
+  ModelRuntime,
   ModelStatus,
   Peer,
   StatusResponse,
   TaxonomyResponse,
   TunnelStatus,
   VaultFile,
+  connectPeer,
   getAIHistory,
   getAIModels,
+  getAIRuntime,
   getChatHistory,
+  getConnectInfo,
   getFiles,
   getGraph,
   getMaterials,
   getPeers,
   getStatus,
   getTaxonomy,
-  importBackupDB
+  importBackupDB,
+  startTunnel,
+  switchAIModel,
+  unloadAIModels
 } from "./api";
 import { KnowledgeGraph } from "./components/KnowledgeGraph";
 import { RagChat } from "./components/RagChat";
@@ -130,9 +139,21 @@ export default function App() {
   const [peers, setPeers] = useState<Peer[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [modelStatus, setModelStatus] = useState<ModelStatus>({ busy: false, queueLength: 0 });
+  const [modelRuntime, setModelRuntime] = useState<ModelRuntime>({
+    activePeerId: "local",
+    activeModel: "",
+    profile: "balanced",
+    switching: false,
+    loadedModels: [],
+    totalVramBytes: 0,
+    availableModels: []
+  });
+  const [connectInfo, setConnectInfo] = useState<ConnectInfo | null>(null);
   const [aiHistory, setAiHistory] = useState<AITurn[]>([]);
   const [tunnel, setTunnel] = useState<TunnelStatus>({
     active: false,
+    state: "idle",
+    progressPct: 0,
     provider: "",
     publicUrl: "",
     cloudflaredInstalled: false
@@ -140,9 +161,15 @@ export default function App() {
   const [files, setFiles] = useState<VaultFile[]>([]);
   const [chatLog, setChatLog] = useState<ChatMessage[]>([]);
 
-  const [showQR, setShowQR] = useState(false);
-  const [qrMode, setQrMode] = useState<"lan" | "public">("lan");
+  const [showWizard, setShowWizard] = useState(false);
+  const [wizardTab, setWizardTab] = useState<"invite" | "join">("invite");
+  const [joinCode, setJoinCode] = useState("");
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinStatus, setJoinStatus] = useState("");
+  const [copiedKey, setCopiedKey] = useState("");
+
   const [showGuide, setShowGuide] = useState(false);
+  const [guideSection, setGuideSection] = useState<"start" | "graph" | "ai" | "wan" | "backup">("start");
   const [showBackup, setShowBackup] = useState(false);
   const [backupMsg, setBackupMsg] = useState("");
   const [ragPrompt, setRagPrompt] = useState<string | undefined>(undefined);
@@ -197,18 +224,22 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [st, pr, ai, aih, fl, ch] = await Promise.all([
+      const [st, pr, ai, aih, fl, ch, rt, ci] = await Promise.all([
         getStatus(),
         getPeers(),
         getAIModels(),
         getAIHistory(),
         getFiles(),
-        getChatHistory()
+        getChatHistory(),
+        getAIRuntime(),
+        getConnectInfo().catch(() => null)
       ]);
       setStatus(st);
       setPeers(pr.peers || []);
       setModels(ai.models || []);
       setModelStatus(st.modelStatus || ai.modelStatus || { busy: false, queueLength: 0 });
+      setModelRuntime(st.modelRuntime || rt);
+      if (ci || st.connectInfo) setConnectInfo(ci || st.connectInfo || null);
       setAiHistory(aih || []);
       setTunnel(st.tunnel);
       setFiles(fl || []);
@@ -222,6 +253,25 @@ export default function App() {
   useEffect(() => {
     loadKB(filters);
   }, [filters, loadKB]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const autoPeer = params.get("peer") || params.get("invite");
+    if (autoPeer) {
+      connectPeer(autoPeer)
+        .then((p) => {
+          notify("Автоподключение", `Узел «${p.name}» добавлен и синхронизирован`);
+          loadAll();
+        })
+        .catch(() => {});
+      params.delete("peer");
+      params.delete("invite");
+      const cleanUrl = params.toString()
+        ? `${window.location.pathname}?${params.toString()}`
+        : window.location.pathname;
+      window.history.replaceState({}, "", cleanUrl);
+    }
+  }, [loadAll, notify]);
 
   useEffect(() => {
     loadAll();
@@ -247,8 +297,15 @@ export default function App() {
           setPeers(msg.payload || []);
         } else if (msg.type === "model_status") {
           setModelStatus(msg.payload);
+        } else if (msg.type === "model_runtime") {
+          const rt = msg.payload as ModelRuntime;
+          setModelRuntime(rt);
+          if (!rt.switching && rt.switchedBy && rt.activeModel) {
+            notify("Сквозное переключение ИИ", `${rt.switchedBy}: ${rt.activeModel} (${rt.profile})`);
+          }
         } else if (msg.type === "tunnel_updated") {
           setTunnel(msg.payload);
+          getConnectInfo().then(setConnectInfo).catch(() => {});
         } else if (msg.type === "ai_turn_started") {
           const turn = msg.payload as AITurn;
           setAiHistory((prev) => [...prev, { ...turn, streaming: true }]);
@@ -333,11 +390,42 @@ export default function App() {
     }
   };
 
+  const handleSwitchModel = async (peerId: string, model: string, prof: string) => {
+    const rt = await switchAIModel(peerId, model, prof, effectiveName);
+    setModelRuntime(rt);
+  };
+
+  const handleUnloadModels = async () => {
+    const rt = await unloadAIModels();
+    setModelRuntime(rt);
+    notify("Память GPU очищена", "Все модели выгружены из VRAM");
+  };
+
+  const handleCopyText = (key: string, val: string) => {
+    navigator.clipboard?.writeText(val).catch(() => {});
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(""), 1600);
+  };
+
+  const handleJoinByCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinCode.trim()) return;
+    setJoinBusy(true);
+    setJoinStatus("");
+    try {
+      const p = await connectPeer(joinCode.trim());
+      setJoinCode("");
+      setJoinStatus(`Подключено: ${p.name} (${p.baseUrl || `${p.ip}:${p.port}`})`);
+      notify("Подключение успешно", `Узел «${p.name}» синхронизирован`);
+      await loadAll();
+    } catch (err) {
+      setJoinStatus(err instanceof Error ? `Ошибка: ${err.message}` : "Не удалось подключиться");
+    } finally {
+      setJoinBusy(false);
+    }
+  };
+
   const hasRemoteUrl = Boolean(tunnel.publicUrl || tunnel.vpnUrl);
-  const displayedQrUrl =
-    qrMode === "public" && hasRemoteUrl
-      ? tunnel.publicUrl || tunnel.vpnUrl || status?.lanUrl
-      : status?.lanUrl;
 
   return (
     <div className="app-shell">
@@ -350,11 +438,11 @@ export default function App() {
             <div className="brand-title">
               MeshMind
               <span className="pill blue" style={{ padding: "2px 8px", fontSize: 11 }}>
-                v3 · LAN / WAN P2P + AI
+                v4 · Граф CRUD + P2P + AI
               </span>
             </div>
             <div className="brand-sub">
-              Кроссплатформенная база знаний, обмен файлами и общий Ollama RAG
+              Кроссплатформенная база знаний, 1-клик подключение и оптимизация VRAM
             </div>
           </div>
         </div>
@@ -424,12 +512,12 @@ export default function App() {
 
           <button className="btn sm" type="button" onClick={() => setShowGuide(true)}>
             <BookOpen size={14} />
-            Гайд
+            Инструкции
           </button>
 
-          <button className="btn primary sm" type="button" onClick={() => setShowQR(true)}>
-            <QrCode size={14} />
-            QR
+          <button className="btn primary sm" type="button" onClick={() => setShowWizard(true)}>
+            <UserPlus size={14} />
+            Подключить друга
           </button>
         </div>
       </header>
@@ -487,10 +575,13 @@ export default function App() {
           models={models}
           peers={peers}
           modelStatus={modelStatus}
+          modelRuntime={modelRuntime}
           aiHistory={aiHistory}
           userName={effectiveName}
           userId={effectiveUserId}
           initialPrompt={ragPrompt}
+          onSwitchModel={handleSwitchModel}
+          onUnloadModels={handleUnloadModels}
         />
       )}
 
@@ -503,10 +594,12 @@ export default function App() {
           chatLog={chatLog}
           modelStatus={modelStatus}
           tunnel={tunnel}
+          connectInfo={connectInfo}
           userName={effectiveName}
           onSendChat={sendWsChat}
           onRefresh={loadAll}
           onOpenGuide={() => setShowGuide(true)}
+          onOpenWizard={() => setShowWizard(true)}
         />
       )}
 
@@ -539,40 +632,138 @@ export default function App() {
         </div>
       )}
 
-      {/* QR Modal */}
-      {showQR && (
-        <div className="modal-backdrop" onClick={() => setShowQR(false)}>
-          <div className="modal-card narrow" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ margin: 0 }}>Подключение к MeshMind</h3>
-            {hasRemoteUrl && (
-              <div className="row-gap">
-                <button
-                  className={`btn sm ${qrMode === "lan" ? "primary" : ""}`}
-                  type="button"
-                  onClick={() => setQrMode("lan")}
-                >
-                  LAN Wi-Fi
-                </button>
-                <button
-                  className={`btn sm ${qrMode === "public" ? "primary" : ""}`}
-                  type="button"
-                  onClick={() => setQrMode("public")}
-                >
-                  Интернет / VPN
-                </button>
-              </div>
-            )}
-            <img
-              className="qr-img"
-              src={qrMode === "public" && hasRemoteUrl ? "/api/qr.png?mode=public" : "/api/qr.png"}
-              alt="QR код для подключения к MeshMind"
-            />
-            <div className="mono" style={{ color: "var(--accent)", fontSize: 12.5, wordBreak: "break-all" }}>
-              {displayedQrUrl}
+      {/* 2-Tab Connect Wizard Modal */}
+      {showWizard && (
+        <div className="modal-backdrop" onClick={() => setShowWizard(false)}>
+          <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0 }}>Подключить друга за 10 секунд</h3>
+              <button className="btn sm" type="button" onClick={() => setShowWizard(false)}>
+                Закрыть
+              </button>
             </div>
-            <button className="btn primary" type="button" onClick={() => setShowQR(false)}>
-              Закрыть
-            </button>
+
+            <div className="wizard-tabs">
+              <button
+                type="button"
+                className={`wizard-tab ${wizardTab === "invite" ? "active" : ""}`}
+                onClick={() => setWizardTab("invite")}
+              >
+                1. Я хочу пригласить к себе
+              </button>
+              <button
+                type="button"
+                className={`wizard-tab ${wizardTab === "join" ? "active" : ""}`}
+                onClick={() => setWizardTab("join")}
+              >
+                2. У меня есть код / ссылка
+              </button>
+            </div>
+
+            {wizardTab === "invite" ? (
+              <div className="invite-grid">
+                <div className="invite-card">
+                  <strong>Вариант А: В одном Wi-Fi / Локальной сети</strong>
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                    Отсканируйте QR-код с телефона или откройте эту ссылку на соседнем ноутбуке:
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "center" }}>
+                    <img className="qr-img" src="/api/qr.png" alt="LAN QR код MeshMind" />
+                  </div>
+                  <div className="code-block">
+                    <span>{connectInfo?.lanUrl || status?.lanUrl}</span>
+                    <button
+                      className="btn btn-xs"
+                      type="button"
+                      onClick={() => handleCopyText("lan", connectInfo?.lanUrl || status?.lanUrl || "")}
+                    >
+                      {copiedKey === "lan" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="invite-card">
+                  <strong>Вариант Б: Через Интернет (разные Wi-Fi / города)</strong>
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                    Бесплатно и без регистрации: MeshMind сам скачает Cloudflare Quick Tunnel в{" "}
+                    <code>./data/bin</code> и выдаст короткий код-приглашение.
+                  </div>
+
+                  {!tunnel.active ? (
+                    <button
+                      className="btn primary"
+                      type="button"
+                      disabled={tunnel.state === "downloading" || tunnel.state === "starting"}
+                      onClick={() => startTunnel(true)}
+                    >
+                      {tunnel.state === "downloading"
+                        ? `Скачивание cloudflared (${tunnel.progressPct}%)...`
+                        : tunnel.state === "starting"
+                          ? "Запуск туннеля..."
+                          : "Включить интернет-доступ (1 клик · 0 ₽)"}
+                    </button>
+                  ) : (
+                    <div style={{ display: "flex", justifyContent: "center" }}>
+                      <img className="qr-img" src="/api/qr.png?mode=public" alt="WAN QR код MeshMind" />
+                    </div>
+                  )}
+
+                  {(tunnel.state === "downloading" || tunnel.state === "starting") && (
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${Math.max(12, tunnel.progressPct)}%` }} />
+                    </div>
+                  )}
+
+                  {connectInfo?.inviteCode && (
+                    <div className="invite-code-box">
+                      <span>{connectInfo.inviteCode}</span>
+                      <button
+                        className="btn btn-xs"
+                        type="button"
+                        onClick={() => handleCopyText("code", connectInfo.inviteCode)}
+                      >
+                        {copiedKey === "code" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
+                      </button>
+                    </div>
+                  )}
+
+                  {connectInfo?.inviteLink && (
+                    <div className="code-block">
+                      <span>{connectInfo.inviteLink}</span>
+                      <button
+                        className="btn btn-xs"
+                        type="button"
+                        onClick={() => handleCopyText("invlink", connectInfo.inviteLink)}
+                      >
+                        {copiedKey === "invlink" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
+                      </button>
+                    </div>
+                  )}
+                  {tunnel.error && <div style={{ color: "var(--amber)", fontSize: 12 }}>{tunnel.error}</div>}
+                </div>
+              </div>
+            ) : (
+              <form className="invite-card" onSubmit={handleJoinByCode}>
+                <strong>Вставьте код-приглашение (MESH-...) или любую ссылку от друга</strong>
+                <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                  Поддерживаются коды <code>MESH-...</code>, ссылки <code>?peer=...</code>, Cloudflare{" "}
+                  <code>https://...trycloudflare.com</code> и локальные адреса <code>192.168.1.42:8765</code>.
+                </div>
+                <input
+                  className="input"
+                  autoFocus
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value)}
+                  placeholder="MESH-... или https://...trycloudflare.com или 192.168.1.42:8765"
+                />
+                <div className="row-gap">
+                  <button className="btn primary" type="submit" disabled={joinBusy}>
+                    {joinBusy ? "Подключение..." : "Подключиться и синхронизировать"}
+                  </button>
+                  {joinStatus && <span className="mono">{joinStatus}</span>}
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
@@ -622,57 +813,199 @@ export default function App() {
         </div>
       )}
 
-      {/* Setup Guide Modal */}
+      {/* Interactive 5-Section Help Center Modal */}
       {showGuide && (
         <div className="modal-backdrop" onClick={() => setShowGuide(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ margin: 0 }}>Гайд: доступ без одного Wi-Fi и быстрая Ollama</h3>
-
-            <div style={{ fontSize: 13, lineHeight: 1.5 }}>
-              <strong>1. Подключение через интернет (Cloudflare Tunnel, 0 ₽, без регистрации):</strong>
-              <div className="code-block" style={{ marginTop: 6 }}>
-                <span>winget install Cloudflare.cloudflared</span>
-                <button
-                  className="btn sm"
-                  type="button"
-                  onClick={() => navigator.clipboard?.writeText("winget install Cloudflare.cloudflared")}
-                >
-                  <Copy size={12} />
-                </button>
-              </div>
-              <div className="mono" style={{ marginTop: 4 }}>
-                После установки перезапустите MeshMind и нажмите «Запустить Cloudflare Tunnel» на вкладке Сеть — получите https://...trycloudflare.com.
-              </div>
-            </div>
-
-            <div style={{ fontSize: 13, lineHeight: 1.5 }}>
-              <strong>2. Виртуальная локалка (если хочется прямой P2P без туннелей):</strong>
-              <div className="mono" style={{ marginTop: 4 }}>
-                Установите бесплатный <strong>Tailscale</strong> или <strong>ZeroTier</strong> на оба ПК — MeshMind сам определит VPN-интерфейс и покажет адрес.
-              </div>
-            </div>
-
-            <div style={{ fontSize: 13, lineHeight: 1.5 }}>
-              <strong>3. Если локальная Ollama долго думает (холодный старт на 8 ГБ VRAM):</strong>
-              <div className="code-block" style={{ marginTop: 6 }}>
-                <span>ollama pull qwen2.5:3b</span>
-                <button
-                  className="btn sm"
-                  type="button"
-                  onClick={() => navigator.clipboard?.writeText("ollama pull qwen2.5:3b")}
-                >
-                  <Copy size={12} />
-                </button>
-              </div>
-              <div className="mono" style={{ marginTop: 4 }}>
-                Лёгкая модель (~2 ГБ) отвечает за 1–3 секунды. А для 7B–9B моделей MeshMind теперь использует стриминг и <code>num_ctx: 4096</code>, плюс есть кнопка «Отменить».
-              </div>
-            </div>
-
-            <div className="row-gap" style={{ justifyContent: "flex-end" }}>
-              <button className="btn primary" type="button" onClick={() => setShowGuide(false)}>
-                Понятно
+          <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <h3 style={{ margin: 0 }}>Интерактивный справочник и пошаговые инструкции</h3>
+              <button className="btn primary sm" type="button" onClick={() => setShowGuide(false)}>
+                Готово
               </button>
+            </div>
+
+            <div className="readiness-row">
+              <span className={`pill ${models.length > 0 ? "green" : "amber"}`}>
+                Ollama: {models.length > 0 ? `${models.length} мод. (${modelRuntime.profile})` : "Fallback"}
+              </span>
+              <span className={`pill ${tunnel.cloudflaredInstalled ? "green" : ""}`}>
+                cloudflared: {tunnel.cloudflaredInstalled ? "готов к работе" : "автоустановка 1-клик"}
+              </span>
+              <span className="pill green">
+                E2EE: X25519 + AES-GCM ({status?.node.fingerprint || "..."})
+              </span>
+            </div>
+
+            <div className="help-layout">
+              <div className="help-sidebar">
+                {[
+                  { id: "start", title: "1. Быстрый старт" },
+                  { id: "graph", title: "2. Граф и CRUD" },
+                  { id: "ai", title: "3. ИИ и VRAM" },
+                  { id: "wan", title: "4. Без общего Wi-Fi" },
+                  { id: "backup", title: "5. Бэкапы и E2EE" }
+                ].map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`help-nav-btn ${guideSection === s.id ? "active" : ""}`}
+                    onClick={() => setGuideSection(s.id as typeof guideSection)}
+                  >
+                    {s.title}
+                  </button>
+                ))}
+              </div>
+
+              <div className="help-content">
+                {guideSection === "start" && (
+                  <>
+                    <div className="step-card">
+                      <div className="step-num">01</div>
+                      <div>
+                        <strong>Задайте никнейм</strong>
+                        <div className="mono">
+                          Никнейм автоматически привязывается к вашим заметкам, сообщениям в P2P-чате и запросам к ИИ. Изменить можно в любой момент в шапке.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">02</div>
+                      <div>
+                        <strong>Откройте «Подключить друга»</strong>
+                        <div className="mono">
+                          В одном Wi-Fi достаточно показать QR-код. В разных сетях нажмите «Включить интернет-доступ (1 клик)» и перешлите другу короткий код MESH-...
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">03</div>
+                      <div>
+                        <strong>Начните работу с графом и AI</strong>
+                        <div className="mono">
+                          Все материалы, ручные связи, переписки и история ИИ синхронизируются по зашифрованным P2P-каналам автоматически.
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {guideSection === "graph" && (
+                  <>
+                    <div className="step-card">
+                      <div className="step-num">01</div>
+                      <div>
+                        <strong>Создание и редактирование узлов</strong>
+                        <div className="mono">
+                          Нажмите «Новый материал» или сделайте двойной клик по пустому месту на графе. Выберите категорию, тему и теги — все фильтры синхронизированы с канвасом.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">02</div>
+                      <div>
+                        <strong>Удаление с P2P-надгробиями (Tombstones)</strong>
+                        <div className="mono">
+                          Кнопка корзины в инспекторе удаляет узел локально и рассылает отметку удаления по всей P2P-сети, чтобы удалённый материал не возвращался при следующей синхронизации.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">03</div>
+                      <div>
+                        <strong>Полный CRUD связей на графе</strong>
+                        <div className="mono">
+                          Нажмите «Режим связи» и кликните по двум узлам (или добавьте связь прямо в инспекторе). Подпись ручных связей можно переименовать, а лишние авто-связи — скрыть.
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {guideSection === "ai" && (
+                  <>
+                    <div className="step-card">
+                      <div className="step-num">01</div>
+                      <div>
+                        <strong>Сквозное переключение моделей</strong>
+                        <div className="mono">
+                          Выбор модели, GPU-пира или профиля ресурсов синхронизируется с командой по WebSocket: переписка и контекст RAG не сбрасываются.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">02</div>
+                      <div>
+                        <strong>Профили ресурсов под 8 ГБ VRAM</strong>
+                        <div className="mono">
+                          «Эконом 2K» (2048 ctx, keep_alive 2m), «Баланс 4K» (4096 ctx, 5m) и «Макс 8K» (8192 ctx, 15m). Перед сменой модели старая автоматически выгружается из VRAM.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">03</div>
+                      <div style={{ width: "100%" }}>
+                        <strong>Быстрая лёгкая модель (если мало VRAM)</strong>
+                        <div className="code-block" style={{ marginTop: 6 }}>
+                          <span>ollama pull qwen2.5:3b</span>
+                          <button
+                            className="btn btn-xs"
+                            type="button"
+                            onClick={() => handleCopyText("pull", "ollama pull qwen2.5:3b")}
+                          >
+                            {copiedKey === "pull" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {guideSection === "wan" && (
+                  <>
+                    <div className="step-card">
+                      <div className="step-num">01</div>
+                      <div>
+                        <strong>Автоустановка Cloudflare Quick Tunnel</strong>
+                        <div className="mono">
+                          MeshMind сам скачает официальный бинарник cloudflared в ./data/bin при первом нажатии «Включить интернет-доступ» и выдаст HTTPS-адрес + код MESH-...
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">02</div>
+                      <div>
+                        <strong>Виртуальная локалка Tailscale / ZeroTier</strong>
+                        <div className="mono">
+                          Если на ПК установлен Tailscale или ZeroTier, MeshMind автоматически определяет VPN-интерфейс и подставляет его адрес в мастер подключения.
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {guideSection === "backup" && (
+                  <>
+                    <div className="step-card">
+                      <div className="step-num">01</div>
+                      <div>
+                        <strong>Сквозное шифрование (E2EE)</strong>
+                        <div className="mono">
+                          Сообщения, пересылка файлов и проксирование AI-запросов между пирами защищены ключами X25519 + AES-GCM-256.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="step-card">
+                      <div className="step-num">02</div>
+                      <div>
+                        <strong>Экспорт и импорт базы знаний</strong>
+                        <div className="mono">
+                          В разделе «Бэкап» можно скачать полный дамп базы знаний (.json), переписку (.md) и историю ИИ (.md) или восстановить состояние на новом ПК.
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </div>

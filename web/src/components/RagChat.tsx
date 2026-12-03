@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Cpu, Lock, Search, Send, Square, User } from "lucide-react";
+import { Cpu, Flame, Lock, Search, Send, Square, User, Zap } from "lucide-react";
 import {
   AITurn,
+  ModelRuntime,
   ModelStatus,
   Peer,
   SearchHit,
@@ -14,10 +15,13 @@ interface Props {
   models: string[];
   peers: Peer[];
   modelStatus: ModelStatus;
+  modelRuntime: ModelRuntime;
   aiHistory: AITurn[];
   userName: string;
   userId: string;
   initialPrompt?: string;
+  onSwitchModel: (peerId: string, model: string, profile: string) => Promise<void>;
+  onUnloadModels: () => Promise<void>;
 }
 
 function escapeRegex(s: string): string {
@@ -59,25 +63,34 @@ export const RagChat: React.FC<Props> = ({
   models,
   peers,
   modelStatus,
+  modelRuntime,
   aiHistory,
   userName,
   userId,
-  initialPrompt
+  initialPrompt,
+  onSwitchModel,
+  onUnloadModels
 }) => {
   const [query, setQuery] = useState("X25519 шифрование");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [question, setQuestion] = useState(initialPrompt || "");
-  const [targetPeer, setTargetPeer] = useState("local");
-  const [selectedModel, setSelectedModel] = useState(models[0] || "");
+  const [targetPeer, setTargetPeer] = useState(modelRuntime.activePeerId || "local");
+  const [selectedModel, setSelectedModel] = useState(modelRuntime.activeModel || models[0] || "");
+  const [unloading, setUnloading] = useState(false);
   const [sending, setSending] = useState(false);
   const [myActiveReqId, setMyActiveReqId] = useState("");
   const [elapsedSec, setElapsedSec] = useState(0);
 
   useEffect(() => {
-    if (!selectedModel && models.length > 0) {
+    if (modelRuntime.activePeerId) {
+      setTargetPeer(modelRuntime.activePeerId);
+    }
+    if (modelRuntime.activeModel) {
+      setSelectedModel(modelRuntime.activeModel);
+    } else if (!selectedModel && models.length > 0) {
       setSelectedModel(models[0]);
     }
-  }, [models, selectedModel]);
+  }, [modelRuntime.activePeerId, modelRuntime.activeModel, models]);
 
   useEffect(() => {
     if (initialPrompt) {
@@ -123,6 +136,23 @@ export const RagChat: React.FC<Props> = ({
 
   const availableModels =
     targetPeer === "local" ? models : selectedPeerObj?.models || [];
+  const metaMap = new Map((modelRuntime.availableModels || []).map((m) => [m.name, m]));
+  const activeProfile = modelRuntime.profile || "balanced";
+
+  const triggerGlobalSwitch = async (nextPeer: string, nextModel: string, nextProfile: string) => {
+    setTargetPeer(nextPeer);
+    setSelectedModel(nextModel);
+    await onSwitchModel(nextPeer, nextModel, nextProfile);
+  };
+
+  const handleUnload = async () => {
+    setUnloading(true);
+    try {
+      await onUnloadModels();
+    } finally {
+      setUnloading(false);
+    }
+  };
 
   const handleAsk = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,21 +223,26 @@ export const RagChat: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Right: Shared AI RAG Chat (Streaming + Who Asked + Cancel Button) */}
+      {/* Right: Shared AI RAG Chat (Seamless Switcher + Resource Profiles + Who Asked + Cancel) */}
       <div className="card chat-box">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
             <Cpu size={16} color="var(--accent-2)" />
-            Общий AI RAG Чат (потоковый)
+            Общий AI RAG Чат
           </h3>
-          <div className="row-gap">
+          <div className="row-gap" style={{ flexWrap: "wrap" }}>
             <select
               className="select"
               style={{ width: "auto" }}
               value={targetPeer}
               onChange={(e) => {
-                setTargetPeer(e.target.value);
-                setSelectedModel("");
+                const nextPeer = e.target.value;
+                const peerModels =
+                  nextPeer === "local"
+                    ? models
+                    : gpuPeers.find((p) => p.id === nextPeer)?.models || [];
+                const nextModel = peerModels[0] || "";
+                triggerGlobalSwitch(nextPeer, nextModel, activeProfile);
               }}
               aria-label="Узел вычислений"
             >
@@ -222,21 +257,83 @@ export const RagChat: React.FC<Props> = ({
               className="select"
               style={{ width: "auto" }}
               value={selectedModel || availableModels[0] || ""}
-              onChange={(e) => setSelectedModel(e.target.value)}
+              onChange={(e) => triggerGlobalSwitch(targetPeer, e.target.value, activeProfile)}
               aria-label="Модель LLM"
             >
               {availableModels.length > 0 ? (
-                availableModels.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))
+                availableModels.map((m) => {
+                  const meta = metaMap.get(m);
+                  const suffix =
+                    meta && meta.sizeGb > 0
+                      ? ` (${meta.sizeGb.toFixed(1)} ГБ${meta.loaded ? " · В VRAM" : ""})`
+                      : "";
+                  return (
+                    <option key={m} value={m}>
+                      {m}
+                      {suffix}
+                    </option>
+                  );
+                })
               ) : (
                 <option value="">Fallback (без Ollama)</option>
               )}
             </select>
           </div>
         </div>
+
+        {/* Resource Optimization Controls & Live VRAM */}
+        <div className="vram-bar">
+          <div className="profile-group" role="group" aria-label="Профиль ресурсов">
+            {[
+              { id: "eco", label: "Эконом 2K", hint: "2048 ctx · 2m · автовыгрузка" },
+              { id: "balanced", label: "Баланс 4K", hint: "4096 ctx · 5m · автовыгрузка" },
+              { id: "max", label: "Макс 8K", hint: "8192 ctx · 15m · резидентная" }
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`profile-btn ${activeProfile === p.id ? "active" : ""}`}
+                title={p.hint}
+                onClick={() =>
+                  triggerGlobalSwitch(
+                    targetPeer,
+                    selectedModel || availableModels[0] || "",
+                    p.id
+                  )
+                }
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="row-gap">
+            <span className="pill" style={{ padding: "3px 9px", fontSize: 11.5 }}>
+              <Flame size={12} color="var(--amber)" />
+              VRAM: {(modelRuntime.totalVramBytes / 1e9).toFixed(1)} ГБ
+              {modelRuntime.loadedModels?.length > 0
+                ? ` (${modelRuntime.loadedModels.map((m) => m.name).join(", ")})`
+                : " (пусто)"}
+            </span>
+            <button
+              className="btn btn-xs"
+              type="button"
+              onClick={handleUnload}
+              disabled={unloading}
+              title="Выгрузить все модели из видеопамяти"
+            >
+              <Zap size={12} />
+              {unloading ? "Выгрузка..." : "Освободить VRAM"}
+            </button>
+          </div>
+        </div>
+
+        {modelRuntime.switching && (
+          <div className="switch-banner">
+            <span className="pulse-dot busy" style={{ color: "var(--accent)" }} />
+            <span>{modelRuntime.switchMessage || "Сквозное переключение модели..."}</span>
+          </div>
+        )}
 
         <div className={`model-banner ${activeStatus.busy ? "busy" : "idle"}`}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

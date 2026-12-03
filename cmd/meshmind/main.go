@@ -48,6 +48,7 @@ func main() {
 	absVault, _ := filepath.Abs(*vaultDir)
 	absData, _ := filepath.Abs(*dataDir)
 	absFiles := filepath.Join(absData, "vault")
+	absBin := filepath.Join(absData, "bin")
 	dbPath := filepath.Join(absData, "meshmind_db.json")
 	absWeb := ""
 	if *webDir != "" {
@@ -79,7 +80,13 @@ func main() {
 		}
 	})
 
-	tun := tunnel.NewManager(*port, func(stTun tunnel.Status) {
+	resMgr := ai.NewResourceManager(ollamaClient, tracker, func(rt ai.RuntimeState) {
+		if srv != nil {
+			srv.BroadcastEvent("model_runtime", rt)
+		}
+	})
+
+	tun := tunnel.NewManager(*port, absBin, func(stTun tunnel.Status) {
 		if srv != nil {
 			srv.BroadcastEvent("tunnel_updated", stTun)
 		}
@@ -123,7 +130,7 @@ func main() {
 		}
 	})
 
-	srv = server.New(*port, absVault, id, st, kbMgr, disc, idx, searchEng, ollamaClient, tracker, tun, fileVault, absWeb)
+	srv = server.New(*port, absVault, id, st, kbMgr, disc, idx, searchEng, ollamaClient, tracker, resMgr, tun, fileVault, absWeb)
 
 	stopCh := make(chan struct{})
 	idx.StartWatcher(3*time.Second, stopCh)

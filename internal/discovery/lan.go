@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -107,14 +108,35 @@ func ResolvePeerURL(p Peer) string {
 	return fmt.Sprintf("http://%s:%d", p.IP, p.Port)
 }
 
-// ConnectManual queries a remote MeshMind node over HTTP or HTTPS (for Cloudflare Tunnel, Tailscale, ZeroTier, or LAN IP:port).
+// ConnectManual accepts a MESH-... invite code, full ?peer=... URL, HTTPS tunnel URL, or LAN IP:port.
 func (m *Manager) ConnectManual(address string) (Peer, error) {
 	raw := strings.TrimSpace(address)
-	raw = strings.TrimRight(raw, "/")
 	if raw == "" {
-		return Peer{}, fmt.Errorf("пустой адрес узла")
+		return Peer{}, fmt.Errorf("вставьте код приглашения MESH-... или адрес узла")
 	}
 
+	// Decode MESH-<base64url> invite codes seamlessly
+	if len(raw) > 5 && strings.EqualFold(raw[:5], "MESH-") {
+		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw[5:]))
+		if err != nil {
+			return Peer{}, fmt.Errorf("некорректный код приглашения MESH-")
+		}
+		raw = string(decoded)
+	}
+
+	// Extract ?peer=... or ?invite=... if user pasted a shareable link
+	if parsedShare, err := url.Parse(raw); err == nil {
+		q := parsedShare.Query()
+		if p := q.Get("peer"); p != "" {
+			raw = p
+		} else if inv := q.Get("invite"); inv != "" && len(inv) > 5 && strings.EqualFold(inv[:5], "MESH-") {
+			if dec, decErr := base64.RawURLEncoding.DecodeString(inv[5:]); decErr == nil {
+				raw = string(dec)
+			}
+		}
+	}
+
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
 		if strings.Contains(raw, ".trycloudflare.com") || strings.Contains(raw, ".ngrok") {
 			raw = "https://" + raw

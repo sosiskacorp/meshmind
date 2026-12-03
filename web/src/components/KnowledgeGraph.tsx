@@ -1,12 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Check,
   Edit3,
   FileCode2,
   FolderPlus,
+  Link2,
   Plus,
   RefreshCw,
   RotateCcw,
-  Sparkles
+  Sparkles,
+  Trash2,
+  Unlink,
+  X
 } from "lucide-react";
 import {
   GraphData,
@@ -15,9 +20,13 @@ import {
   MaterialView,
   TaxonomyResponse,
   createCategory,
+  createEdge,
   createMaterial,
   createTopic,
+  deleteEdge,
+  deleteMaterial,
   syncKBWithPeers,
+  updateEdge,
   updateMaterial
 } from "../api";
 
@@ -75,6 +84,17 @@ export const KnowledgeGraph: React.FC<Props> = ({
   const [newTopName, setNewTopName] = useState("");
   const [newTopCatId, setNewTopCatId] = useState("");
   const [syncing, setSyncing] = useState(false);
+
+  // Graph CRUD: Edges & Delete Node
+  const [linkMode, setLinkMode] = useState(false);
+  const [linkSourceId, setLinkSourceId] = useState<string | null>(null);
+  const [linkTargetId, setLinkTargetId] = useState<string | null>(null);
+  const [newEdgeLabel, setNewEdgeLabel] = useState("связано с");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
+  const [editingEdgeLabel, setEditingEdgeLabel] = useState("");
+  const [quickTargetId, setQuickTargetId] = useState("");
+  const [quickEdgeLabel, setQuickEdgeLabel] = useState("зависит от");
 
   useEffect(() => {
     if (materials.length === 0) {
@@ -199,32 +219,74 @@ export const KnowledgeGraph: React.FC<Props> = ({
             hoverId === a.id || hoverId === b.id || selectedId === a.id || selectedId === b.id;
 
           ctx.beginPath();
+          if (!edge.manual) ctx.setLineDash([4, 4]);
+          else ctx.setLineDash([]);
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
-          ctx.strokeStyle = active ? palette.accent : palette.edgeColor;
-          ctx.lineWidth = active ? 2.4 : 1.2;
+          ctx.strokeStyle = edge.manual
+            ? active
+              ? palette.accent
+              : palette.accent2
+            : active
+              ? palette.accent
+              : palette.edgeColor;
+          ctx.lineWidth = edge.manual ? (active ? 3 : 2.1) : active ? 2.2 : 1.1;
           ctx.stroke();
+          ctx.setLineDash([]);
 
-          if (active && edge.sharedTerm) {
+          if (edge.manual) {
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.max(1, Math.hypot(dx, dy));
+            const targetR = 17 + Math.min(9, Math.sqrt(b.wordCount) * 0.55) + 4;
+            const ax = b.x - (dx / dist) * targetR;
+            const ay = b.y - (dy / dist) * targetR;
+            const ang = Math.atan2(dy, dx);
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(ax - 9 * Math.cos(ang - 0.42), ay - 9 * Math.sin(ang - 0.42));
+            ctx.lineTo(ax - 9 * Math.cos(ang + 0.42), ay - 9 * Math.sin(ang + 0.42));
+            ctx.closePath();
+            ctx.fillStyle = active ? palette.accent : palette.accent2;
+            ctx.fill();
+          }
+
+          const badgeText = edge.manual
+            ? edge.label || "связь"
+            : active && edge.sharedTerm
+              ? `${edge.sharedTerm} (${Math.round(edge.weight * 100)}%)`
+              : "";
+
+          if (badgeText) {
             const mx = (a.x + b.x) / 2;
             const my = (a.y + b.y) / 2;
-            ctx.fillStyle = palette.surface;
-            ctx.fillRect(mx - 42, my - 10, 84, 20);
-            ctx.fillStyle = palette.accent;
             ctx.font = "600 10.5px Inter, sans-serif";
+            const tw = Math.min(130, ctx.measureText(badgeText).width + 14);
+            ctx.fillStyle = palette.surface;
+            ctx.fillRect(mx - tw / 2, my - 10, tw, 20);
+            if (edge.manual) {
+              ctx.strokeStyle = palette.accent2;
+              ctx.lineWidth = 1;
+              ctx.strokeRect(mx - tw / 2, my - 10, tw, 20);
+            }
+            ctx.fillStyle = edge.manual ? palette.accent2 : palette.accent;
             ctx.textAlign = "center";
-            ctx.fillText(`${edge.sharedTerm} (${Math.round(edge.weight * 100)}%)`, mx, my + 3);
+            ctx.fillText(badgeText, mx, my + 3);
           }
         });
 
         nodes.forEach((n) => {
           const isSelected = n.id === selectedId;
           const isHover = n.id === hoverId;
+          const isLinkSource = linkMode && n.id === linkSourceId;
           const r = 17 + Math.min(9, Math.sqrt(n.wordCount) * 0.55);
 
           ctx.beginPath();
-          ctx.arc(n.x, n.y, r + (isSelected ? 5 : 0), 0, Math.PI * 2);
-          if (isSelected) {
+          ctx.arc(n.x, n.y, r + (isSelected || isLinkSource ? 6 : 0), 0, Math.PI * 2);
+          if (isLinkSource) {
+            ctx.fillStyle = "rgba(168, 85, 247, 0.28)";
+            ctx.fill();
+          } else if (isSelected) {
             ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
             ctx.fill();
           }
@@ -233,8 +295,14 @@ export const KnowledgeGraph: React.FC<Props> = ({
           ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
           ctx.fillStyle = n.ext === ".go" ? palette.nodeCodeBg : palette.nodeBg;
           ctx.fill();
-          ctx.lineWidth = isSelected || isHover ? 2.5 : 1.5;
-          ctx.strokeStyle = isSelected ? palette.accent : isHover ? palette.accent2 : palette.border;
+          ctx.lineWidth = isSelected || isHover || isLinkSource ? 2.5 : 1.5;
+          ctx.strokeStyle = isLinkSource
+            ? palette.accent2
+            : isSelected
+              ? palette.accent
+              : isHover
+                ? palette.accent2
+                : palette.border;
           ctx.stroke();
 
           ctx.fillStyle = palette.text;
@@ -254,7 +322,7 @@ export const KnowledgeGraph: React.FC<Props> = ({
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [graph, hoverId, selectedId, theme]);
+  }, [graph, hoverId, selectedId, theme, linkMode, linkSourceId]);
 
   const hitTest = (clientX: number, clientY: number): number => {
     const canvas = canvasRef.current;
@@ -364,6 +432,48 @@ export const KnowledgeGraph: React.FC<Props> = ({
       setSyncing(false);
     }
   };
+
+  const handleDeleteSelectedNode = async () => {
+    if (!selectedMat) return;
+    const deletedTitle = selectedMat.title;
+    await deleteMaterial(selectedMat.id);
+    setConfirmDeleteId(null);
+    onReloadKB();
+    onNotify("Граф знаний", `Узел «${deletedTitle}» удалён (tombstone отправлен в P2P)`);
+  };
+
+  const handleCreateManualEdge = async (source: string, target: string, label: string) => {
+    if (!source || !target || source === target) return;
+    await createEdge(source, target, label.trim() || "связано с", userName);
+    setLinkSourceId(null);
+    setLinkTargetId(null);
+    setLinkMode(false);
+    setNewEdgeLabel("связано с");
+    setQuickTargetId("");
+    onReloadKB();
+    onNotify("Связи графа", `Связь «${label.trim() || "связано с"}» добавлена`);
+  };
+
+  const handleRenameEdge = async (edgeId: string) => {
+    if (!editingEdgeLabel.trim()) return;
+    await updateEdge(edgeId, editingEdgeLabel.trim());
+    setEditingEdgeId(null);
+    setEditingEdgeLabel("");
+    onReloadKB();
+    onNotify("Связи графа", "Подпись связи обновлена");
+  };
+
+  const handleDeleteOrHideEdge = async (edgeId?: string, source?: string, target?: string) => {
+    await deleteEdge(edgeId, source, target);
+    onReloadKB();
+    onNotify("Связи графа", edgeId ? "Связь удалена" : "Авто-связь скрыта");
+  };
+
+  const nodeEdges = selectedMat
+    ? graph.edges.filter((e) => e.source === selectedMat.id || e.target === selectedMat.id)
+    : [];
+  const otherMaterials = materials.filter((m) => m.id !== selectedMat?.id);
+  const titleById = new Map(materials.map((m) => [m.id, m.title || m.name]));
 
   const filteredTopicsForSelect = taxonomy.topics.filter(
     (t) => !filters.categoryId || t.categoryId === filters.categoryId
@@ -493,6 +603,19 @@ export const KnowledgeGraph: React.FC<Props> = ({
               Новый материал
             </button>
             <button
+              className={`btn sm ${linkMode ? "primary" : ""}`}
+              type="button"
+              onClick={() => {
+                setLinkMode((v) => !v);
+                setLinkSourceId(null);
+                setLinkTargetId(null);
+              }}
+              title="Соединить два узла на графе"
+            >
+              <Link2 size={14} />
+              {linkMode ? "Отм. связь" : "Режим связи"}
+            </button>
+            <button
               className="btn sm"
               type="button"
               onClick={() => {
@@ -509,6 +632,26 @@ export const KnowledgeGraph: React.FC<Props> = ({
             </button>
           </div>
         </div>
+        {linkMode && (
+          <div className="edge-mode-banner">
+            <span>
+              {!linkSourceId
+                ? "Режим связи: кликните по 1-му узлу на графе (источник)"
+                : `Источник: «${titleById.get(linkSourceId) || linkSourceId}» — кликните по 2-му узлу (цель)`}
+            </span>
+            <button
+              className="btn btn-xs"
+              type="button"
+              onClick={() => {
+                setLinkMode(false);
+                setLinkSourceId(null);
+                setLinkTargetId(null);
+              }}
+            >
+              Выйти
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 3-Column: Filtered List + Filtered Canvas Graph + Material Inspector */}
@@ -541,12 +684,30 @@ export const KnowledgeGraph: React.FC<Props> = ({
         <div className="graph-canvas-wrap">
           <canvas
             ref={canvasRef}
+            style={{ cursor: linkMode ? "crosshair" : "grab" }}
             onMouseDown={(e) => {
               const idx = hitTest(e.clientX, e.clientY);
+              if (linkMode) {
+                if (idx >= 0) {
+                  const clickedId = simNodesRef.current[idx].id;
+                  setSelectedId(clickedId);
+                  if (!linkSourceId) {
+                    setLinkSourceId(clickedId);
+                  } else if (linkSourceId !== clickedId) {
+                    setLinkTargetId(clickedId);
+                  }
+                }
+                return;
+              }
               if (idx >= 0) {
                 dragIdxRef.current = idx;
                 setSelectedId(simNodesRef.current[idx].id);
+                setConfirmDeleteId(null);
               }
+            }}
+            onDoubleClick={(e) => {
+              const idx = hitTest(e.clientX, e.clientY);
+              if (idx < 0) openCreateMaterial();
             }}
             onMouseMove={(e) => {
               const canvas = canvasRef.current;
@@ -569,7 +730,7 @@ export const KnowledgeGraph: React.FC<Props> = ({
             }}
           />
           <div className="graph-legend">
-            Узлов на графе: {graph.nodes.length} · Связей: {graph.edges.length} · Фильтры синхронизированы с графом
+            Узлов: {graph.nodes.length} · Связей: {graph.edges.length} · Двойной клик по пустому месту — создать узел
           </div>
         </div>
 
@@ -588,6 +749,35 @@ export const KnowledgeGraph: React.FC<Props> = ({
                   <button className="btn sm" type="button" onClick={openEditMaterial} title="Редактировать материал">
                     <Edit3 size={13} />
                   </button>
+                  {confirmDeleteId === selectedMat.id ? (
+                    <>
+                      <button
+                        className="btn-danger btn-xs"
+                        type="button"
+                        onClick={handleDeleteSelectedNode}
+                        title="Подтвердить удаление"
+                      >
+                        Да, удалить
+                      </button>
+                      <button
+                        className="btn btn-xs"
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        title="Отменить удаление"
+                      >
+                        Нет
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="btn-danger btn-xs"
+                      type="button"
+                      onClick={() => setConfirmDeleteId(selectedMat.id)}
+                      title="Удалить узел из графа"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
                   <button
                     className="btn sm primary"
                     type="button"
@@ -616,6 +806,122 @@ export const KnowledgeGraph: React.FC<Props> = ({
                 <div>
                   <strong>Редактор:</strong> {selectedMat.lastEditorName} · {formatDate(selectedMat.updatedAt)}
                 </div>
+              </div>
+
+              {/* CRUD связей прямо в инспекторе */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>
+                  Связи узла ({nodeEdges.length})
+                </div>
+                <div className="edge-list">
+                  {nodeEdges.map((edge, idx) => {
+                    const otherId = edge.source === selectedMat.id ? edge.target : edge.source;
+                    const otherTitle = titleById.get(otherId) || otherId;
+                    const isEditing = Boolean(edge.id && editingEdgeId === edge.id);
+                    return (
+                      <div className="edge-item" key={edge.id || `${edge.source}-${edge.target}-${idx}`}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            → {otherTitle}
+                          </div>
+                          {isEditing ? (
+                            <div className="row-gap" style={{ marginTop: 4 }}>
+                              <input
+                                className="input"
+                                style={{ padding: "4px 8px", fontSize: 12 }}
+                                value={editingEdgeLabel}
+                                onChange={(e) => setEditingEdgeLabel(e.target.value)}
+                              />
+                              <button
+                                className="btn btn-xs primary"
+                                type="button"
+                                onClick={() => edge.id && handleRenameEdge(edge.id)}
+                                title="Сохранить"
+                              >
+                                <Check size={12} />
+                              </button>
+                              <button
+                                className="btn btn-xs"
+                                type="button"
+                                onClick={() => setEditingEdgeId(null)}
+                                title="Отмена"
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="row-gap" style={{ marginTop: 2 }}>
+                              <span className={`edge-badge ${edge.manual ? "manual" : ""}`}>
+                                {edge.manual ? edge.label || "ручная связь" : `авто: ${edge.sharedTerm || "контекст"}`}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="row-gap">
+                          {edge.manual && edge.id && !isEditing && (
+                            <button
+                              className="btn btn-xs"
+                              type="button"
+                              onClick={() => {
+                                setEditingEdgeId(edge.id!);
+                                setEditingEdgeLabel(edge.label || "связано с");
+                              }}
+                              title="Переименовать связь"
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                          )}
+                          <button
+                            className="btn-danger btn-xs"
+                            type="button"
+                            onClick={() => handleDeleteOrHideEdge(edge.id, edge.source, edge.target)}
+                            title={edge.manual ? "Удалить связь" : "Скрыть авто-связь"}
+                          >
+                            <Unlink size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {otherMaterials.length > 0 && (
+                  <div className="row-gap" style={{ marginTop: 2 }}>
+                    <select
+                      className="select"
+                      style={{ flex: 1, fontSize: 12, padding: "6px 8px" }}
+                      value={quickTargetId || otherMaterials[0].id}
+                      onChange={(e) => setQuickTargetId(e.target.value)}
+                      aria-label="Целевой узел для связи"
+                    >
+                      {otherMaterials.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.title}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      className="input"
+                      style={{ width: 110, fontSize: 12, padding: "6px 8px" }}
+                      value={quickEdgeLabel}
+                      onChange={(e) => setQuickEdgeLabel(e.target.value)}
+                      placeholder="тип связи"
+                    />
+                    <button
+                      className="btn btn-xs primary"
+                      type="button"
+                      onClick={() =>
+                        handleCreateManualEdge(
+                          selectedMat.id,
+                          quickTargetId || otherMaterials[0].id,
+                          quickEdgeLabel
+                        )
+                      }
+                    >
+                      + Связать
+                    </button>
+                  </div>
+                )}
               </div>
 
               <pre className="doc-preview">{selectedMat.content}</pre>
@@ -749,6 +1055,52 @@ export const KnowledgeGraph: React.FC<Props> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* Create Edge Modal triggered by Canvas Link Mode */}
+      {linkSourceId && linkTargetId && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            setLinkSourceId(null);
+            setLinkTargetId(null);
+          }}
+        >
+          <form
+            className="modal-card narrow"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleCreateManualEdge(linkSourceId, linkTargetId, newEdgeLabel);
+            }}
+          >
+            <h3 style={{ margin: 0 }}>Создать связь в графе</h3>
+            <p className="mono" style={{ margin: 0 }}>
+              {titleById.get(linkSourceId) || linkSourceId} → {titleById.get(linkTargetId) || linkTargetId}
+            </p>
+            <input
+              className="input"
+              autoFocus
+              value={newEdgeLabel}
+              onChange={(e) => setNewEdgeLabel(e.target.value)}
+              placeholder="Название связи (например: зависит от, поясняет)"
+            />
+            <div className="row-gap" style={{ justifyContent: "center" }}>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  setLinkSourceId(null);
+                  setLinkTargetId(null);
+                }}
+              >
+                Отмена
+              </button>
+              <button className="btn primary" type="submit">
+                Создать связь
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

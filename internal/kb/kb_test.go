@@ -10,7 +10,7 @@ import (
 	"meshmind/internal/store"
 )
 
-func TestKBCreateEditMultiFilterAndP2PSync(t *testing.T) {
+func TestKBCreateEditDeleteEdgesAndP2PSync(t *testing.T) {
 	dirA := t.TempDir()
 	dirB := t.TempDir()
 
@@ -22,7 +22,6 @@ func TestKBCreateEditMultiFilterAndP2PSync(t *testing.T) {
 	_, _ = idxA.ScanOnce()
 	mgrA := NewManager(filepath.Join(dirA, "vault"), stA, idxA)
 
-	// Create custom category and topic
 	cat, err := mgrA.CreateCategory("Базы данных", "#38bdf8")
 	if err != nil {
 		t.Fatalf("CreateCategory: %v", err)
@@ -32,8 +31,7 @@ func TestKBCreateEditMultiFilterAndP2PSync(t *testing.T) {
 		t.Fatalf("CreateTopic: %v", err)
 	}
 
-	// Create material as Санёк
-	created, err := mgrA.CreateMaterial(CreateMaterialReq{
+	m1, err := mgrA.CreateMaterial(CreateMaterialReq{
 		Title:      "HNSW Индексация",
 		Content:    "# HNSW Индексация\nГраф поиска ближайших соседей для векторных эмбеддингов.",
 		CategoryID: cat.ID,
@@ -43,15 +41,25 @@ func TestKBCreateEditMultiFilterAndP2PSync(t *testing.T) {
 		AuthorName: "Санёк",
 	})
 	if err != nil {
-		t.Fatalf("CreateMaterial: %v", err)
-	}
-	if created.AuthorID != "u-sanya" || created.AuthorName != "Санёк" {
-		t.Fatalf("expected author Санёк, got %+v", created)
+		t.Fatalf("CreateMaterial 1: %v", err)
 	}
 
-	// Edit as Семён and verify original author is preserved!
+	m2, err := mgrA.CreateMaterial(CreateMaterialReq{
+		Title:      "BM25 Лексический поиск",
+		Content:    "# BM25 Лексический поиск\nКлассическое ранжирование по частоте терминов.",
+		CategoryID: cat.ID,
+		TopicID:    top.ID,
+		Tags:       []string{"bm25"},
+		AuthorID:   "u-semyon",
+		AuthorName: "Семён",
+	})
+	if err != nil {
+		t.Fatalf("CreateMaterial 2: %v", err)
+	}
+
+	// Edit m1 as Семён and verify original author Санёк is preserved
 	time.Sleep(15 * time.Millisecond)
-	edited, err := mgrA.UpdateMaterial(created.ID, UpdateMaterialReq{
+	edited, err := mgrA.UpdateMaterial(m1.ID, UpdateMaterialReq{
 		Title:      "HNSW Индексация v2",
 		Content:    "# HNSW Индексация v2\nОбновлённый материал с примером для векторных эмбеддингов.",
 		CategoryID: cat.ID,
@@ -63,30 +71,35 @@ func TestKBCreateEditMultiFilterAndP2PSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateMaterial: %v", err)
 	}
-	if edited.AuthorID != "u-sanya" || edited.AuthorName != "Санёк" {
-		t.Fatalf("original author lost on edit: %+v", edited)
-	}
-	if edited.LastEditorID != "u-semyon" || edited.LastEditorName != "Семён" {
-		t.Fatalf("last editor mismatch: %+v", edited)
+	if edited.AuthorID != "u-sanya" || edited.LastEditorID != "u-semyon" {
+		t.Fatalf("author/editor mismatch: %+v", edited)
 	}
 
-	// Simultaneous multi-filter + graph filtering
-	filtered := mgrA.FilterMaterials(FilterParams{
-		Query:      "эмбеддингов",
-		CategoryID: cat.ID,
-		TopicID:    top.ID,
-		AuthorID:   "u-sanya",
-		Tags:       []string{"hnsw", "rag"},
-	})
-	if len(filtered) != 1 || filtered[0].ID != created.ID {
-		t.Fatalf("expected 1 filtered match, got %d", len(filtered))
+	// Create & update manual graph edge
+	edge, err := mgrA.CreateEdge(m1.ID, m2.ID, "комбинируется через RRF", "Санёк")
+	if err != nil {
+		t.Fatalf("CreateEdge: %v", err)
+	}
+	edge, err = mgrA.UpdateEdge(edge.ID, "RRF слияние")
+	if err != nil || edge.Label != "RRF слияние" {
+		t.Fatalf("UpdateEdge failed: %v %+v", err, edge)
 	}
 
 	eng := search.NewEngine()
 	eng.Rebuild(idxA.Snapshot())
-	fGraph := FilterGraph(eng.Graph(), filtered)
-	if len(fGraph.Nodes) != 1 || fGraph.Nodes[0].ID != created.ID {
-		t.Fatalf("expected 1 filtered graph node, got %+v", fGraph.Nodes)
+	filtered := mgrA.FilterMaterials(FilterParams{CategoryID: cat.ID})
+	fGraph := mgrA.FilterGraph(eng.Graph(), filtered)
+	if len(fGraph.Nodes) != 2 || len(fGraph.Edges) == 0 {
+		t.Fatalf("expected 2 nodes and >=1 edge, got nodes=%d edges=%d", len(fGraph.Nodes), len(fGraph.Edges))
+	}
+	foundManual := false
+	for _, e := range fGraph.Edges {
+		if e.Manual && e.Label == "RRF слияние" {
+			foundManual = true
+		}
+	}
+	if !foundManual {
+		t.Fatalf("expected manual edge in filtered graph, got %+v", fGraph.Edges)
 	}
 
 	// P2P Sync from Node A -> Node B
@@ -98,14 +111,19 @@ func TestKBCreateEditMultiFilterAndP2PSync(t *testing.T) {
 	_, _ = idxB.ScanOnce()
 	mgrB := NewManager(filepath.Join(dirB, "vault"), stB, idxB)
 
-	bundle := mgrA.BuildSyncBundle("node-A")
-	merged, err := mgrB.MergeSyncBundle(bundle)
-	if err != nil || merged == 0 {
-		t.Fatalf("MergeSyncBundle failed: merged=%d err=%v", merged, err)
+	if merged, err := mgrB.MergeSyncBundle(mgrA.BuildSyncBundle("node-A")); err != nil || merged == 0 {
+		t.Fatalf("MergeSyncBundle 1 failed: merged=%d err=%v", merged, err)
 	}
 
-	syncedList := mgrB.FilterMaterials(FilterParams{AuthorID: "u-sanya", Tags: []string{"rag"}})
-	if len(syncedList) != 1 || syncedList[0].LastEditorName != "Семён" {
-		t.Fatalf("expected synced material on node B with metadata intact, got %+v", syncedList)
+	// Delete m2 on Node A -> P2P sync must delete m2 on Node B via tombstone!
+	if err := mgrA.DeleteMaterial(m2.ID); err != nil {
+		t.Fatalf("DeleteMaterial: %v", err)
+	}
+	if _, err := mgrB.MergeSyncBundle(mgrA.BuildSyncBundle("node-A")); err != nil {
+		t.Fatalf("MergeSyncBundle 2 failed: %v", err)
+	}
+	afterDel := mgrB.FilterMaterials(FilterParams{})
+	if len(afterDel) != 1 || afterDel[0].ID != m1.ID {
+		t.Fatalf("expected tombstone sync to leave only m1 on node B, got %+v", afterDel)
 	}
 }

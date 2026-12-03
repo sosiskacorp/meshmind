@@ -36,12 +36,15 @@ type GraphNode struct {
 	Tags      []string `json:"tags"`
 }
 
-// GraphEdge represents a semantic similarity link between two documents.
+// GraphEdge represents a semantic or manual link between two documents.
 type GraphEdge struct {
+	ID         string  `json:"id,omitempty"`
 	Source     string  `json:"source"`
 	Target     string  `json:"target"`
 	Weight     float64 `json:"weight"`
 	SharedTerm string  `json:"sharedTerm,omitempty"`
+	Label      string  `json:"label,omitempty"`
+	Manual     bool    `json:"manual,omitempty"`
 }
 
 // GraphData is the serialized knowledge graph returned to the frontend.

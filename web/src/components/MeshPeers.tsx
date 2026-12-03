@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import {
   ChatMessage,
+  ConnectInfo,
   ModelStatus,
   Peer,
   TunnelStatus,
@@ -30,10 +31,12 @@ interface Props {
   chatLog: ChatMessage[];
   modelStatus: ModelStatus;
   tunnel: TunnelStatus;
+  connectInfo?: ConnectInfo | null;
   userName: string;
   onSendChat: (text: string) => void;
   onRefresh: () => void;
   onOpenGuide: () => void;
+  onOpenWizard?: () => void;
 }
 
 export const MeshPeers: React.FC<Props> = ({
@@ -44,10 +47,12 @@ export const MeshPeers: React.FC<Props> = ({
   chatLog,
   modelStatus,
   tunnel,
+  connectInfo,
   userName,
   onSendChat,
   onRefresh,
-  onOpenGuide
+  onOpenGuide,
+  onOpenWizard
 }) => {
   const [peerAddr, setPeerAddr] = useState("");
   const [connectErr, setConnectErr] = useState("");
@@ -73,7 +78,7 @@ export const MeshPeers: React.FC<Props> = ({
   const handleStartTunnel = async () => {
     setTunnelBusy(true);
     try {
-      await startTunnel();
+      await startTunnel(true);
       onRefresh();
     } finally {
       setTunnelBusy(false);
@@ -131,8 +136,13 @@ export const MeshPeers: React.FC<Props> = ({
               Доступ без общего Wi-Fi (WAN / VPN)
             </h3>
             <div className="row-gap">
+              {onOpenWizard && (
+                <button className="btn sm primary" type="button" onClick={onOpenWizard}>
+                  Подключить друга
+                </button>
+              )}
               <button className="btn sm" type="button" onClick={onOpenGuide}>
-                Как настроить?
+                Инструкции
               </button>
               <button className="btn sm" type="button" onClick={() => handleCopy(remoteInviteUrl)}>
                 {copiedUrl ? <Check size={13} color="var(--green)" /> : <Copy size={13} />}
@@ -149,13 +159,42 @@ export const MeshPeers: React.FC<Props> = ({
                 WAN Туннель ({tunnel.provider}): {tunnel.publicUrl}
               </div>
             )}
+            {connectInfo?.inviteCode && (
+              <div className="invite-code-box" style={{ marginTop: 4 }}>
+                <span>Код приглашения: <strong>{connectInfo.inviteCode}</strong></span>
+                <button className="btn btn-xs" type="button" onClick={() => handleCopy(connectInfo.inviteCode)}>
+                  <Copy size={12} />
+                </button>
+              </div>
+            )}
+            {(tunnel.state === "downloading" || tunnel.state === "starting") && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+                <div className="mono">
+                  {tunnel.state === "downloading"
+                    ? `Автоустановка cloudflared: ${tunnel.progressPct}%`
+                    : "Подключение Cloudflare Quick Tunnel..."}
+                </div>
+                <div className="progress-track">
+                  <div className="progress-fill" style={{ width: `${Math.max(12, tunnel.progressPct)}%` }} />
+                </div>
+              </div>
+            )}
             {tunnel.error && <div style={{ color: "var(--amber)", fontSize: 12 }}>{tunnel.error}</div>}
           </div>
 
           <div className="row-gap" style={{ flexWrap: "wrap" }}>
             {!tunnel.active ? (
-              <button className="btn primary sm" type="button" disabled={tunnelBusy} onClick={handleStartTunnel}>
-                {tunnelBusy ? "Запуск..." : "Запустить Cloudflare Tunnel (0 ₽)"}
+              <button
+                className="btn primary sm"
+                type="button"
+                disabled={tunnelBusy || tunnel.state === "downloading" || tunnel.state === "starting"}
+                onClick={handleStartTunnel}
+              >
+                {tunnel.state === "downloading"
+                  ? `Скачивание cloudflared (${tunnel.progressPct}%)...`
+                  : tunnelBusy || tunnel.state === "starting"
+                    ? "Запуск туннеля..."
+                    : "Включить интернет-доступ (1 клик · 0 ₽)"}
               </button>
             ) : (
               <button className="btn sm" type="button" disabled={tunnelBusy} onClick={handleStopTunnel}>
@@ -164,8 +203,8 @@ export const MeshPeers: React.FC<Props> = ({
             )}
             <span className="mono">
               {tunnel.cloudflaredInstalled
-                ? "cloudflared найден — готов к 1-клик запуску"
-                : "Нет cloudflared — нажмите «Как настроить?» для пошагового гайда"}
+                ? "cloudflared установлен — готов к запуску"
+                : "Нет cloudflared? При нажатии MeshMind сам скачает официальный бинарник в ./data/bin"}
             </span>
           </div>
 
@@ -234,7 +273,7 @@ export const MeshPeers: React.FC<Props> = ({
               className="input"
               value={peerAddr}
               onChange={(e) => setPeerAddr(e.target.value)}
-              placeholder="Добавить узел: 192.168.1.42:8765 или https://....trycloudflare.com"
+              placeholder="Код MESH-... или адрес: 192.168.1.42:8765 или https://....trycloudflare.com"
             />
             <button className="btn primary" type="submit">
               Добавить

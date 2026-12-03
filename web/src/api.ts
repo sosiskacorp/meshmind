@@ -11,11 +11,49 @@ export interface ModelStatus {
 
 export interface TunnelStatus {
   active: boolean;
+  state: "idle" | "downloading" | "starting" | "active" | "error";
+  progressPct: number;
   provider: string;
   publicUrl: string;
   vpnUrl?: string;
   cloudflaredInstalled: boolean;
   error?: string;
+}
+
+export interface LoadedModelInfo {
+  name: string;
+  sizeBytes: number;
+  sizeVramBytes: number;
+  expiresAt: string;
+}
+
+export interface ModelMeta {
+  name: string;
+  sizeBytes: number;
+  sizeGb: number;
+  loaded: boolean;
+}
+
+export interface ModelRuntime {
+  activePeerId: string;
+  activeModel: string;
+  profile: "eco" | "balanced" | "max" | string;
+  switching: boolean;
+  switchMessage?: string;
+  switchedBy?: string;
+  loadedModels: LoadedModelInfo[];
+  totalVramBytes: number;
+  availableModels: ModelMeta[];
+}
+
+export interface ConnectInfo {
+  lanUrl: string;
+  vpnUrl?: string;
+  publicUrl: string;
+  bestUrl: string;
+  inviteCode: string;
+  inviteLink: string;
+  tunnel: TunnelStatus;
 }
 
 export interface Peer {
@@ -42,6 +80,8 @@ export interface StatusResponse {
   peerCount: number;
   fileCount: number;
   modelStatus: ModelStatus;
+  modelRuntime?: ModelRuntime;
+  connectInfo?: ConnectInfo;
   tunnel: TunnelStatus;
 }
 
@@ -113,10 +153,23 @@ export interface GraphNode {
 }
 
 export interface GraphEdge {
+  id?: string;
   source: string;
   target: string;
   weight: number;
   sharedTerm?: string;
+  label?: string;
+  manual?: boolean;
+}
+
+export interface CustomEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+  creator: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface GraphData {
@@ -290,6 +343,54 @@ export async function updateMaterial(
   return r.json();
 }
 
+export async function deleteMaterial(id: string): Promise<{ deleted: boolean }> {
+  const r = await fetch(`/api/kb/materials/${encodeURIComponent(id)}`, {
+    method: "DELETE"
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function createEdge(
+  source: string,
+  target: string,
+  label: string,
+  creator: string
+): Promise<CustomEdge> {
+  const r = await fetch("/api/kb/edges", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source, target, label, creator })
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function updateEdge(id: string, label: string): Promise<CustomEdge> {
+  const r = await fetch(`/api/kb/edges/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label })
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function deleteEdge(
+  id?: string,
+  source?: string,
+  target?: string
+): Promise<{ deleted: boolean }> {
+  const p = new URLSearchParams();
+  if (source) p.set("source", source);
+  if (target) p.set("target", target);
+  const qs = p.toString() ? `?${p.toString()}` : "";
+  const url = id ? `/api/kb/edges/${encodeURIComponent(id)}${qs}` : `/api/kb/edges${qs}`;
+  const r = await fetch(url, { method: "DELETE" });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
 export async function syncKBWithPeers(): Promise<{ merged: number }> {
   const r = await fetch("/api/sync/pull", { method: "POST" });
   if (!r.ok) return { merged: 0 };
@@ -371,8 +472,55 @@ export async function connectPeer(address: string): Promise<Peer> {
   return r.json();
 }
 
-export async function startTunnel(): Promise<TunnelStatus> {
-  const r = await fetch("/api/tunnel/start", { method: "POST" });
+export async function startTunnel(autoDownload = true): Promise<TunnelStatus> {
+  const r = await fetch("/api/tunnel/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ autoDownload })
+  });
+  return r.json();
+}
+
+export async function getConnectInfo(): Promise<ConnectInfo> {
+  const r = await fetch("/api/connect/info");
+  if (!r.ok) throw new Error("Failed to load connect info");
+  return r.json();
+}
+
+export async function getAIRuntime(): Promise<ModelRuntime> {
+  const r = await fetch("/api/ai/runtime");
+  if (!r.ok) {
+    return {
+      activePeerId: "local",
+      activeModel: "",
+      profile: "balanced",
+      switching: false,
+      loadedModels: [],
+      totalVramBytes: 0,
+      availableModels: []
+    };
+  }
+  return r.json();
+}
+
+export async function switchAIModel(
+  peerId: string,
+  model: string,
+  profile: string,
+  switchedBy: string
+): Promise<ModelRuntime> {
+  const r = await fetch("/api/ai/switch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ peerId, model, profile, switchedBy })
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function unloadAIModels(): Promise<ModelRuntime> {
+  const r = await fetch("/api/ai/unload", { method: "POST" });
+  if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
 

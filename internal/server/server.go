@@ -2,12 +2,14 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +43,7 @@ type Server struct {
 	search    *search.Engine
 	ollama    *ai.OllamaClient
 	tracker   *ai.InferenceTracker
+	resources *ai.ResourceManager
 	tunnel    *tunnel.Manager
 	vault     *filesync.FileVault
 	webDir    string
@@ -61,6 +64,7 @@ func New(
 	eng *search.Engine,
 	ollama *ai.OllamaClient,
 	tracker *ai.InferenceTracker,
+	resources *ai.ResourceManager,
 	tun *tunnel.Manager,
 	vault *filesync.FileVault,
 	webDir string,
@@ -78,6 +82,7 @@ func New(
 		search:    eng,
 		ollama:    ollama,
 		tracker:   tracker,
+		resources: resources,
 		tunnel:    tun,
 		vault:     vault,
 		webDir:    webDir,
@@ -108,17 +113,20 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/status", s.handleStatus)
+	mux.HandleFunc("/api/connect/info", s.handleConnectInfo)
 	mux.HandleFunc("/api/docs", s.handleDocs)
 	mux.HandleFunc("/api/docs/", s.handleDocByID)
 	mux.HandleFunc("/api/search", s.handleSearch)
 	mux.HandleFunc("/api/graph", s.handleGraph)
 
-	// Knowledge Base & Categorization
+	// Knowledge Base & Graph CRUD
 	mux.HandleFunc("/api/kb/taxonomy", s.handleKBTaxonomy)
 	mux.HandleFunc("/api/kb/categories", s.handleKBCategories)
 	mux.HandleFunc("/api/kb/topics", s.handleKBTopics)
 	mux.HandleFunc("/api/kb/materials", s.handleKBMaterials)
 	mux.HandleFunc("/api/kb/materials/", s.handleKBMaterialByID)
+	mux.HandleFunc("/api/kb/edges", s.handleKBEdges)
+	mux.HandleFunc("/api/kb/edges/", s.handleKBEdgeByID)
 
 	// P2P KB Sync
 	mux.HandleFunc("/api/sync/bundle", s.handleSyncBundle)
@@ -132,8 +140,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/files/upload", s.handleFileUpload)
 	mux.HandleFunc("/api/files/", s.handleFileDownload)
 
-	// AI, Streaming, History & Cancellation
+	// AI, Streaming, Cancellation & Resource-Aware Model Switching
 	mux.HandleFunc("/api/ai/models", s.handleAIModels)
+	mux.HandleFunc("/api/ai/runtime", s.handleAIRuntime)
+	mux.HandleFunc("/api/ai/switch", s.handleAISwitch)
+	mux.HandleFunc("/api/ai/unload", s.handleAIUnload)
 	mux.HandleFunc("/api/ai/status", s.handleAIStatus)
 	mux.HandleFunc("/api/ai/history", s.handleAIHistory)
 	mux.HandleFunc("/api/ai/ask", s.handleAIAsk)
@@ -181,6 +192,33 @@ func parseFilterParams(r *http.Request) kb.FilterParams {
 	}
 }
 
+func (s *Server) buildConnectInfo() map[string]any {
+	lanUrl := fmt.Sprintf("http://%s:%d", s.lanIP, s.port)
+	tst := s.tunnel.Status()
+	bestUrl := lanUrl
+	if tst.PublicURL != "" {
+		bestUrl = tst.PublicURL
+	} else if tst.VPNURL != "" {
+		bestUrl = tst.VPNURL
+	}
+	inviteCode := "MESH-" + base64.RawURLEncoding.EncodeToString([]byte(bestUrl))
+	inviteLink := bestUrl + "/?peer=" + url.QueryEscape(bestUrl)
+
+	return map[string]any{
+		"lanUrl":     lanUrl,
+		"vpnUrl":     tst.VPNURL,
+		"publicUrl":  tst.PublicURL,
+		"bestUrl":    bestUrl,
+		"inviteCode": inviteCode,
+		"inviteLink": inviteLink,
+		"tunnel":     tst,
+	}
+}
+
+func (s *Server) handleConnectInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildConnectInfo())
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	hasOllama, models := s.ollama.DetectModels()
 	modelSt := s.tracker.Status()
@@ -189,14 +227,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	snap := s.indexer.Snapshot()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"node":        self,
-		"lanUrl":      fmt.Sprintf("http://%s:%d", s.lanIP, s.port),
-		"docCount":    len(snap.Docs),
-		"chunkCount":  len(snap.Chunks),
-		"peerCount":   len(s.discovery.Peers()),
-		"fileCount":   len(s.vault.List()),
-		"modelStatus": modelSt,
-		"tunnel":      s.tunnel.Status(),
+		"node":         self,
+		"lanUrl":       fmt.Sprintf("http://%s:%d", s.lanIP, s.port),
+		"docCount":     len(snap.Docs),
+		"chunkCount":   len(snap.Chunks),
+		"peerCount":    len(s.discovery.Peers()),
+		"fileCount":    len(s.vault.List()),
+		"modelStatus":  modelSt,
+		"modelRuntime": s.resources.Runtime(),
+		"tunnel":       s.tunnel.Status(),
+		"connectInfo":  s.buildConnectInfo(),
 	})
 }
 
@@ -251,7 +291,7 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
 	params := parseFilterParams(r)
 	filtered := s.kb.FilterMaterials(params)
 	fullGraph := s.search.Graph()
-	writeJSON(w, http.StatusOK, kb.FilterGraph(fullGraph, filtered))
+	writeJSON(w, http.StatusOK, s.kb.FilterGraph(fullGraph, filtered))
 }
 
 func (s *Server) handleKBTaxonomy(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +406,86 @@ func (s *Server) handleKBMaterialByID(w http.ResponseWriter, r *http.Request) {
 		})
 		go s.pushBundleToPeers()
 		writeJSON(w, http.StatusOK, mat)
+	case http.MethodDelete:
+		if err := s.kb.DeleteMaterial(id); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{
+			"kind": "material_deleted",
+			"id":   id,
+		})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleKBEdges(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodPost:
+		var req struct {
+			Source  string `json:"source"`
+			Target  string `json:"target"`
+			Label   string `json:"label"`
+			Creator string `json:"creator"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		edge, err := s.kb.CreateEdge(req.Source, req.Target, req.Label, req.Creator)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_created", "id": edge.ID})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, edge)
+	case http.MethodDelete:
+		// Support hiding an auto-generated edge via ?source=...&target=...
+		q := r.URL.Query()
+		if err := s.kb.DeleteEdge(q.Get("id"), q.Get("source"), q.Get("target")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_deleted"})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleKBEdgeByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/kb/edges/")
+	switch r.Method {
+	case http.MethodPut:
+		var req struct {
+			Label string `json:"label"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		edge, err := s.kb.UpdateEdge(id, req.Label)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_updated", "id": edge.ID})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, edge)
+	case http.MethodDelete:
+		q := r.URL.Query()
+		if err := s.kb.DeleteEdge(id, q.Get("source"), q.Get("target")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_deleted", "id": id})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -416,8 +536,8 @@ func (s *Server) pushBundleToPeers() {
 	}
 	client := &http.Client{Timeout: 4 * time.Second}
 	for _, p := range peers {
-		url := discovery.ResolvePeerURL(p) + "/api/sync/push"
-		resp, err := client.Post(url, "application/json", bytes.NewReader(raw))
+		u := discovery.ResolvePeerURL(p) + "/api/sync/push"
+		resp, err := client.Post(u, "application/json", bytes.NewReader(raw))
 		if err == nil {
 			_ = resp.Body.Close()
 		}
@@ -526,11 +646,44 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 	modelSt := s.tracker.Status()
 	s.discovery.UpdateSelf(hasOllama, models, modelSt)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"available":   hasOllama,
-		"models":      models,
-		"peers":       s.discovery.Peers(),
-		"modelStatus": modelSt,
+		"available":    hasOllama,
+		"models":       models,
+		"peers":        s.discovery.Peers(),
+		"modelStatus":  modelSt,
+		"modelRuntime": s.resources.Runtime(),
 	})
+}
+
+func (s *Server) handleAIRuntime(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.resources.Runtime())
+}
+
+func (s *Server) handleAISwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		PeerID     string `json:"peerId"`
+		Model      string `json:"model"`
+		Profile    string `json:"profile"`
+		SwitchedBy string `json:"switchedBy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	st := s.resources.SwitchModel(r.Context(), req.PeerID, req.Model, req.Profile, req.SwitchedBy)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleAIUnload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	st := s.resources.UnloadAll(r.Context())
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
@@ -581,22 +734,32 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		reqID = fmt.Sprintf("ai-%d", time.Now().UnixNano())
 	}
 
+	activePeer, activeModel, prof := s.resources.ActiveSelection()
+	peerID := req.PeerID
+	if peerID == "" {
+		peerID = activePeer
+	}
+	model := req.Model
+	if model == "" {
+		model = activeModel
+	}
+
 	hits := s.search.Search(q, 4)
 
 	var remoteURL, remotePub string
-	if req.PeerID != "" && req.PeerID != "local" {
-		if peer, ok := s.discovery.GetPeer(req.PeerID); ok {
+	if peerID != "" && peerID != "local" {
+		if peer, ok := s.discovery.GetPeer(peerID); ok {
 			remoteURL = discovery.ResolvePeerURL(peer)
 			remotePub = peer.PublicKey
-			if req.Model == "" && len(peer.Models) > 0 {
-				req.Model = peer.Models[0]
+			if model == "" && len(peer.Models) > 0 {
+				model = peer.Models[0]
 			}
 		}
 	}
 
-	if req.Model == "" {
+	if model == "" {
 		if ok, models := s.ollama.DetectModels(); ok && len(models) > 0 {
-			req.Model = models[0]
+			model = models[0]
 		}
 	}
 
@@ -609,7 +772,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		Question:  q,
 		Answer:    "",
 		Provider:  "Ollama",
-		Model:     req.Model,
+		Model:     model,
 		CreatedAt: time.Now(),
 	}
 	s.BroadcastEvent("ai_turn_started", initialTurn)
@@ -620,7 +783,8 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		userName,
 		s.discovery.Self().Name,
 		q,
-		req.Model,
+		model,
+		prof,
 		hits,
 		s.identity,
 		remoteURL,
@@ -699,7 +863,8 @@ func (s *Server) handleAIProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request cancelled", http.StatusRequestTimeout)
 		return
 	}
-	ans, err := s.ollama.ChatStream(reqCtx, payload.Model, payload.SystemPrompt, payload.UserPrompt, nil)
+	prof := s.resources.GetProfile()
+	ans, err := s.ollama.ChatStream(reqCtx, payload.Model, payload.SystemPrompt, payload.UserPrompt, prof, nil)
 	release()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -788,7 +953,15 @@ func (s *Server) handleTunnelStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	st, err := s.tunnel.Start()
+	req := struct {
+		AutoDownload *bool `json:"autoDownload"`
+	}{}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	autoDl := true
+	if req.AutoDownload != nil {
+		autoDl = *req.AutoDownload
+	}
+	st, err := s.tunnel.Start(autoDl)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, st)
 		return
@@ -941,7 +1114,7 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

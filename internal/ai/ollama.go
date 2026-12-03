@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -41,16 +42,16 @@ func NewOllamaClient(baseURL string) *OllamaClient {
 	}
 }
 
-// DetectModels probes local Ollama /api/tags and returns models sorted with fast text models first.
-func (o *OllamaClient) DetectModels() (bool, []string) {
+// DetectModelsDetailed probes /api/tags and returns sorted models with GB footprint.
+func (o *OllamaClient) DetectModelsDetailed() []ModelMeta {
 	c := &http.Client{Timeout: 1800 * time.Millisecond}
 	resp, err := c.Get(o.baseURL + "/api/tags")
 	if err != nil {
-		return false, nil
+		return nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, nil
+		return nil
 	}
 
 	var parsed struct {
@@ -60,23 +61,75 @@ func (o *OllamaClient) DetectModels() (bool, []string) {
 		} `json:"models"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return false, nil
+		return nil
 	}
 
-	// Prefer lightweight fast text models first, push heavy vision (-vl) / huge models lower
 	sort.SliceStable(parsed.Models, func(i, j int) bool {
-		si := modelPriorityScore(parsed.Models[i].Name, parsed.Models[i].Size)
-		sj := modelPriorityScore(parsed.Models[j].Name, parsed.Models[j].Size)
-		return si < sj
+		return modelPriorityScore(parsed.Models[i].Name, parsed.Models[i].Size) <
+			modelPriorityScore(parsed.Models[j].Name, parsed.Models[j].Size)
 	})
 
-	out := make([]string, 0, len(parsed.Models))
+	out := make([]ModelMeta, 0, len(parsed.Models))
 	for _, m := range parsed.Models {
-		if m.Name != "" {
-			out = append(out, m.Name)
+		if m.Name == "" {
+			continue
 		}
+		gb := math.Round((float64(m.Size)/(1024*1024*1024))*10) / 10
+		out = append(out, ModelMeta{
+			Name:      m.Name,
+			SizeBytes: m.Size,
+			SizeGB:    gb,
+		})
+	}
+	return out
+}
+
+// DetectModels probes local Ollama /api/tags and returns sorted model names.
+func (o *OllamaClient) DetectModels() (bool, []string) {
+	metas := o.DetectModelsDetailed()
+	out := make([]string, len(metas))
+	for i, m := range metas {
+		out[i] = m.Name
 	}
 	return len(out) > 0, out
+}
+
+// ListLoadedModels queries /api/ps for models currently resident in GPU VRAM.
+func (o *OllamaClient) ListLoadedModels() ([]LoadedModelInfo, int64) {
+	c := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := c.Get(o.baseURL + "/api/ps")
+	if err != nil {
+		return nil, 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, 0
+	}
+
+	var parsed struct {
+		Models []struct {
+			Name      string    `json:"name"`
+			Size      int64     `json:"size"`
+			SizeVRAM  int64     `json:"size_vram"`
+			ExpiresAt time.Time `json:"expires_at"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, 0
+	}
+
+	out := make([]LoadedModelInfo, 0, len(parsed.Models))
+	var totalVRAM int64
+	for _, m := range parsed.Models {
+		totalVRAM += m.SizeVRAM
+		out = append(out, LoadedModelInfo{
+			Name:          m.Name,
+			SizeBytes:     m.Size,
+			SizeVRAMBytes: m.SizeVRAM,
+			ExpiresAt:     m.ExpiresAt,
+		})
+	}
+	return out, totalVRAM
 }
 
 func modelPriorityScore(name string, size int64) int64 {
@@ -91,21 +144,25 @@ func modelPriorityScore(name string, size int64) int64 {
 	return score
 }
 
-// ChatStream sends a streaming prompt to local Ollama with bounded num_ctx (4096) for fast VRAM loading
-// and calls onChunk with incremental tokens until completion or context cancellation.
+// ChatStream sends a streaming prompt to local Ollama tuned by the active ResourceProfile.
 func (o *OllamaClient) ChatStream(
 	ctx context.Context,
 	model string,
 	systemPrompt string,
 	userPrompt string,
+	prof ResourceProfile,
 	onChunk func(delta string),
 ) (string, error) {
+	if prof.NumCtx <= 0 {
+		prof = ResourceProfiles["balanced"]
+	}
 	payload := map[string]any{
 		"model":      model,
 		"stream":     true,
-		"keep_alive": "15m",
+		"keep_alive": prof.KeepAlive,
 		"options": map[string]any{
-			"num_ctx":     4096,
+			"num_ctx":     prof.NumCtx,
+			"num_batch":   prof.NumBatch,
 			"temperature": 0.2,
 		},
 		"messages": []map[string]string{
@@ -172,8 +229,8 @@ func (o *OllamaClient) ChatStream(
 	return strings.TrimSpace(full.String()), nil
 }
 
-// AnswerWithRAG answers a question using hybrid search hits and either local streaming Ollama
-// (serialized + cancellable via InferenceTracker), a remote LAN/WAN GPU peer (X25519 E2EE), or honest error/fallback.
+// AnswerWithRAG answers a question using hybrid search hits and either local streaming Ollama,
+// a remote LAN/WAN GPU peer (X25519 E2EE), or honest error/fallback.
 func (o *OllamaClient) AnswerWithRAG(
 	parentCtx context.Context,
 	requestID string,
@@ -181,6 +238,7 @@ func (o *OllamaClient) AnswerWithRAG(
 	localNodeName string,
 	question string,
 	model string,
+	prof ResourceProfile,
 	hits []search.SearchHit,
 	id *crypto.Identity,
 	remoteBaseURL string,
@@ -213,7 +271,7 @@ func (o *OllamaClient) AnswerWithRAG(
 
 	// 1. Remote LAN/WAN GPU peer via E2EE
 	if remoteBaseURL != "" && id != nil && remotePubKey != "" {
-		ans, err := o.askRemotePeerE2EE(parentCtx, id, senderName, remoteBaseURL, remotePubKey, model, sysPrompt, userPrompt)
+		ans, err := o.askRemotePeerE2EE(parentCtx, id, requestID, senderName, remoteBaseURL, remotePubKey, model, sysPrompt, userPrompt)
 		if errors.Is(err, context.Canceled) {
 			return AskResponse{
 				RequestID: requestID,
@@ -237,7 +295,7 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 	}
 
-	// 2. Local Ollama (serialized, streaming, cancellable)
+	// 2. Local Ollama (serialized, streaming, resource-profiled, cancellable)
 	if model != "" {
 		reqCtx := parentCtx
 		var release func()
@@ -256,7 +314,7 @@ func (o *OllamaClient) AnswerWithRAG(
 			}
 		}
 
-		ans, err := o.ChatStream(reqCtx, model, sysPrompt, userPrompt, onChunk)
+		ans, err := o.ChatStream(reqCtx, model, sysPrompt, userPrompt, prof, onChunk)
 		if release != nil {
 			release()
 		}
@@ -289,7 +347,6 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 
 		if err != nil {
-			// Return honest error + citations rather than misleadingly claiming Ollama is completely dead
 			var fb strings.Builder
 			fmt.Fprintf(&fb, "Ошибка Ollama (%s): %v.\n\nНиже найдены релевантные фрагменты по базе знаний:\n\n", model, err)
 			for i, c := range citations {
@@ -308,7 +365,7 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 	}
 
-	// 3. Offline extractive fallback when no Ollama model is selected/installed
+	// 3. Offline extractive fallback
 	if len(citations) == 0 {
 		return AskResponse{
 			RequestID: requestID,
@@ -352,6 +409,7 @@ type ProxyPayload struct {
 func (o *OllamaClient) askRemotePeerE2EE(
 	ctx context.Context,
 	id *crypto.Identity,
+	requestID string,
 	senderName string,
 	remoteBaseURL string,
 	remotePubKey string,
@@ -360,6 +418,7 @@ func (o *OllamaClient) askRemotePeerE2EE(
 	userPrompt string,
 ) (string, error) {
 	innerRaw, err := json.Marshal(ProxyPayload{
+		RequestID:    requestID,
 		SenderName:   senderName,
 		Model:        model,
 		SystemPrompt: sysPrompt,

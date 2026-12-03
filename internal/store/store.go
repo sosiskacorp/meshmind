@@ -43,6 +43,17 @@ type MaterialMeta struct {
 	Tags           []string  `json:"tags"`
 }
 
+// CustomEdge represents a user-created labeled link between two Knowledge Graph nodes.
+type CustomEdge struct {
+	ID        string    `json:"id"`
+	Source    string    `json:"source"`
+	Target    string    `json:"target"`
+	Label     string    `json:"label"`
+	CreatedBy string    `json:"createdBy"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // ChatMessage represents a persisted P2P room message.
 type ChatMessage struct {
 	ID        string    `json:"id"`
@@ -82,13 +93,16 @@ type AITurn struct {
 
 // DBState is the full persistent state written atomically to meshmind_db.json.
 type DBState struct {
-	Version    int                     `json:"version"`
-	ExportedAt time.Time               `json:"exportedAt,omitempty"`
-	Categories []Category              `json:"categories"`
-	Topics     []Topic                 `json:"topics"`
-	Materials  map[string]MaterialMeta `json:"materials"`
-	ChatLog    []ChatMessage           `json:"chatLog"`
-	AIHistory  []AITurn                `json:"aiHistory"`
+	Version          int                     `json:"version"`
+	ExportedAt       time.Time               `json:"exportedAt,omitempty"`
+	Categories       []Category              `json:"categories"`
+	Topics           []Topic                 `json:"topics"`
+	Materials        map[string]MaterialMeta `json:"materials"`
+	DeletedMaterials map[string]time.Time    `json:"deletedMaterials,omitempty"`
+	CustomEdges      []CustomEdge            `json:"customEdges,omitempty"`
+	HiddenEdges      []string                `json:"hiddenEdges,omitempty"`
+	ChatLog          []ChatMessage           `json:"chatLog"`
+	AIHistory        []AITurn                `json:"aiHistory"`
 }
 
 // BackupDocument carries raw file contents when exporting/importing full DB backups.
@@ -117,8 +131,9 @@ func Open(path string) (*Store, error) {
 	s := &Store{
 		path: path,
 		state: DBState{
-			Version:   3,
-			Materials: make(map[string]MaterialMeta),
+			Version:          4,
+			Materials:        make(map[string]MaterialMeta),
+			DeletedMaterials: make(map[string]time.Time),
 		},
 	}
 
@@ -129,7 +144,10 @@ func Open(path string) (*Store, error) {
 			if loaded.Materials == nil {
 				loaded.Materials = make(map[string]MaterialMeta)
 			}
-			loaded.Version = 3
+			if loaded.DeletedMaterials == nil {
+				loaded.DeletedMaterials = make(map[string]time.Time)
+			}
+			loaded.Version = 4
 			s.state = loaded
 		}
 	}
@@ -139,7 +157,7 @@ func Open(path string) (*Store, error) {
 			{
 				ID:        "boot-1",
 				Sender:    "MeshMind",
-				Text:      "Узел MeshMind активен. База знаний, переписки и история ИИ сохраняются автоматически.",
+				Text:      "Узел MeshMind активен. База знаний, граф связей, переписки и история ИИ сохраняются автоматически.",
 				Encrypted: true,
 				CreatedAt: time.Now(),
 			},
@@ -172,6 +190,8 @@ func (s *Store) Snapshot() DBState {
 func (s *Store) cloneLocked() DBState {
 	cats := append([]Category(nil), s.state.Categories...)
 	tops := append([]Topic(nil), s.state.Topics...)
+	edges := append([]CustomEdge(nil), s.state.CustomEdges...)
+	hidden := append([]string(nil), s.state.HiddenEdges...)
 	chats := append([]ChatMessage(nil), s.state.ChatLog...)
 	ais := append([]AITurn(nil), s.state.AIHistory...)
 	mats := make(map[string]MaterialMeta, len(s.state.Materials))
@@ -180,14 +200,21 @@ func (s *Store) cloneLocked() DBState {
 		v.Tags = tagsCopy
 		mats[k] = v
 	}
+	dels := make(map[string]time.Time, len(s.state.DeletedMaterials))
+	for k, v := range s.state.DeletedMaterials {
+		dels[k] = v
+	}
 	return DBState{
-		Version:    s.state.Version,
-		ExportedAt: time.Now(),
-		Categories: cats,
-		Topics:     tops,
-		Materials:  mats,
-		ChatLog:    chats,
-		AIHistory:  ais,
+		Version:          s.state.Version,
+		ExportedAt:       time.Now(),
+		Categories:       cats,
+		Topics:           tops,
+		Materials:        mats,
+		DeletedMaterials: dels,
+		CustomEdges:      edges,
+		HiddenEdges:      hidden,
+		ChatLog:          chats,
+		AIHistory:        ais,
 	}
 }
 
@@ -196,6 +223,9 @@ func (s *Store) Update(fn func(st *DBState)) error {
 	defer s.mu.Unlock()
 	if s.state.Materials == nil {
 		s.state.Materials = make(map[string]MaterialMeta)
+	}
+	if s.state.DeletedMaterials == nil {
+		s.state.DeletedMaterials = make(map[string]time.Time)
 	}
 	fn(&s.state)
 	return s.saveLocked()
@@ -273,7 +303,10 @@ func (s *Store) ReplaceAll(st DBState) error {
 	if st.Materials == nil {
 		st.Materials = make(map[string]MaterialMeta)
 	}
-	st.Version = 3
+	if st.DeletedMaterials == nil {
+		st.DeletedMaterials = make(map[string]time.Time)
+	}
+	st.Version = 4
 	s.state = st
 	return s.saveLocked()
 }
