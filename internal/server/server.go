@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -21,6 +22,8 @@ import (
 	"meshmind/internal/indexer"
 	"meshmind/internal/search"
 	filesync "meshmind/internal/sync"
+	"meshmind/internal/tunnel"
+	webui "meshmind/web"
 )
 
 type Server struct {
@@ -31,8 +34,11 @@ type Server struct {
 	indexer   *indexer.Indexer
 	search    *search.Engine
 	ollama    *ai.OllamaClient
+	tracker   *ai.InferenceTracker
+	tunnel    *tunnel.Manager
 	vault     *filesync.FileVault
 	webDir    string
+	embedded  fs.FS
 
 	wsMu      sync.Mutex
 	wsClients map[*websocket.Conn]bool
@@ -55,9 +61,12 @@ func New(
 	idx *indexer.Indexer,
 	eng *search.Engine,
 	ollama *ai.OllamaClient,
+	tracker *ai.InferenceTracker,
+	tun *tunnel.Manager,
 	vault *filesync.FileVault,
 	webDir string,
 ) *Server {
+	embeddedDist, _ := fs.Sub(webui.DistFS, "dist")
 	return &Server{
 		port:      port,
 		lanIP:     detectLanIP(),
@@ -66,14 +75,17 @@ func New(
 		indexer:   idx,
 		search:    eng,
 		ollama:    ollama,
+		tracker:   tracker,
+		tunnel:    tun,
 		vault:     vault,
 		webDir:    webDir,
+		embedded:  embeddedDist,
 		wsClients: make(map[*websocket.Conn]bool),
 		chatLog: []ChatMessage{
 			{
 				ID:        "boot-1",
 				Sender:    "MeshMind",
-				Text:      "Локальная P2P-комната активна. Файлы и RAG работают без интернета.",
+				Text:      "Узел MeshMind запущен. Поддерживаются LAN Wi-Fi, VPN (Tailscale/ZeroTier) и удалённый доступ через туннель.",
 				Encrypted: true,
 				CreatedAt: time.Now(),
 			},
@@ -113,13 +125,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/files/upload", s.handleFileUpload)
 	mux.HandleFunc("/api/files/", s.handleFileDownload)
 	mux.HandleFunc("/api/ai/models", s.handleAIModels)
+	mux.HandleFunc("/api/ai/status", s.handleAIStatus)
 	mux.HandleFunc("/api/ai/ask", s.handleAIAsk)
 	mux.HandleFunc("/api/ai/proxy", s.handleAIProxy)
+	mux.HandleFunc("/api/tunnel/status", s.handleTunnelStatus)
+	mux.HandleFunc("/api/tunnel/start", s.handleTunnelStart)
+	mux.HandleFunc("/api/tunnel/stop", s.handleTunnelStop)
+	mux.HandleFunc("/api/tunnel/custom", s.handleTunnelCustom)
 	mux.HandleFunc("/api/chat", s.handleChatHistory)
 	mux.HandleFunc("/api/qr.png", s.handleQR)
 	mux.HandleFunc("/ws", s.handleWS)
 
-	// Static SPA handler
 	mux.HandleFunc("/", s.handleStatic)
 
 	return withCORS(mux)
@@ -127,17 +143,20 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	hasOllama, models := s.ollama.DetectModels()
-	s.discovery.UpdateSelf(hasOllama, models)
+	modelSt := s.tracker.Status()
+	s.discovery.UpdateSelf(hasOllama, models, modelSt)
 	self := s.discovery.Self()
 	snap := s.indexer.Snapshot()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"node":      self,
-		"lanUrl":    fmt.Sprintf("http://%s:%d", s.lanIP, s.port),
-		"docCount":  len(snap.Docs),
-		"chunkCount": len(snap.Chunks),
-		"peerCount": len(s.discovery.Peers()),
-		"fileCount": len(s.vault.List()),
+		"node":        self,
+		"lanUrl":      fmt.Sprintf("http://%s:%d", s.lanIP, s.port),
+		"docCount":    len(snap.Docs),
+		"chunkCount":  len(snap.Chunks),
+		"peerCount":   len(s.discovery.Peers()),
+		"fileCount":   len(s.vault.List()),
+		"modelStatus": modelSt,
+		"tunnel":      s.tunnel.Status(),
 	})
 }
 
@@ -262,12 +281,18 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 	hasOllama, models := s.ollama.DetectModels()
-	s.discovery.UpdateSelf(hasOllama, models)
+	modelSt := s.tracker.Status()
+	s.discovery.UpdateSelf(hasOllama, models, modelSt)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"available": hasOllama,
-		"models":    models,
-		"peers":     s.discovery.Peers(),
+		"available":   hasOllama,
+		"models":      models,
+		"peers":       s.discovery.Peers(),
+		"modelStatus": modelSt,
 	})
+}
+
+func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.tracker.Status())
 }
 
 func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
@@ -279,6 +304,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		Question string `json:"question"`
 		Model    string `json:"model"`
 		PeerID   string `json:"peerId"`
+		UserName string `json:"userName"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
@@ -290,12 +316,17 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userName := strings.TrimSpace(req.UserName)
+	if userName == "" {
+		userName = s.discovery.Self().Name
+	}
+
 	hits := s.search.Search(q, 4)
 
 	var remoteURL, remotePub string
 	if req.PeerID != "" && req.PeerID != "local" {
 		if peer, ok := s.discovery.GetPeer(req.PeerID); ok {
-			remoteURL = fmt.Sprintf("http://%s:%d", peer.IP, peer.Port)
+			remoteURL = discovery.ResolvePeerURL(peer)
 			remotePub = peer.PublicKey
 			if req.Model == "" && len(peer.Models) > 0 {
 				req.Model = peer.Models[0]
@@ -309,7 +340,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp := s.ollama.AnswerWithRAG(q, req.Model, hits, s.identity, remoteURL, remotePub)
+	resp := s.ollama.AnswerWithRAG(userName, s.discovery.Self().Name, q, req.Model, hits, s.identity, remoteURL, remotePub, s.tracker)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -333,17 +364,71 @@ func (s *Server) handleAIProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid inner payload", http.StatusBadRequest)
 		return
 	}
+
+	sender := strings.TrimSpace(payload.SenderName)
+	if sender == "" {
+		sender = "Удалённый пользователь"
+	}
+
+	release := s.tracker.Acquire(sender, "WAN/LAN Peer", payload.Model)
 	ans, err := s.ollama.Chat(payload.Model, payload.SystemPrompt, payload.UserPrompt)
+	release()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+
 	encReply, err := s.identity.EncryptForPeer(env.SenderPubKey, []byte(ans))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"encryptedReply": encReply})
+}
+
+func (s *Server) handleTunnelStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.tunnel.Status())
+}
+
+func (s *Server) handleTunnelStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	st, err := s.tunnel.Start()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, st)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleTunnelStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.tunnel.Stop())
+}
+
+func (s *Server) handleTunnelCustom(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	st, err := s.tunnel.SetCustomURL(req.URL)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleChatHistory(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +439,14 @@ func (s *Server) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {
 	target := fmt.Sprintf("http://%s:%d", s.lanIP, s.port)
+	if r.URL.Query().Get("mode") == "public" {
+		tst := s.tunnel.Status()
+		if tst.PublicURL != "" {
+			target = tst.PublicURL
+		} else if tst.VPNURL != "" {
+			target = tst.VPNURL
+		}
+	}
 	png, err := qrcode.Encode(target, qrcode.Medium, 256)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -423,21 +516,34 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	clean := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
+	clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path)), "/")
 	if clean == "." || clean == "" {
 		clean = "index.html"
 	}
-	fullPath := filepath.Join(s.webDir, clean)
-	if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
-		http.ServeFile(w, r, fullPath)
-		return
+
+	// Prefer explicit disk --web directory if present (useful during development)
+	if s.webDir != "" {
+		diskPath := filepath.Join(s.webDir, filepath.FromSlash(clean))
+		if info, err := os.Stat(diskPath); err == nil && !info.IsDir() {
+			http.ServeFile(w, r, diskPath)
+			return
+		}
 	}
-	indexPath := filepath.Join(s.webDir, "index.html")
-	if _, err := os.Stat(indexPath); err == nil {
-		http.ServeFile(w, r, indexPath)
-		return
+
+	// Fall back to embedded cross-platform SPA bundle
+	if s.embedded != nil {
+		if _, err := fs.Stat(s.embedded, clean); err == nil {
+			http.FileServer(http.FS(s.embedded)).ServeHTTP(w, r)
+			return
+		}
+		if raw, err := fs.ReadFile(s.embedded, "index.html"); err == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(raw)
+			return
+		}
 	}
-	http.Error(w, "web/dist not built yet — run npm run build in web/", http.StatusNotFound)
+
+	http.Error(w, "frontend assets unavailable", http.StatusNotFound)
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {

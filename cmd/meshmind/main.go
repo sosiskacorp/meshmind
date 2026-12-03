@@ -18,6 +18,7 @@ import (
 	"meshmind/internal/search"
 	"meshmind/internal/server"
 	filesync "meshmind/internal/sync"
+	"meshmind/internal/tunnel"
 )
 
 func main() {
@@ -27,11 +28,11 @@ func main() {
 	}
 
 	port := flag.Int("port", 8765, "HTTP/WebSocket server port")
-	nodeName := flag.String("name", hostname, "Visible LAN node name")
+	nodeName := flag.String("name", hostname, "Visible node name")
 	vaultDir := flag.String("vault", "./demo-vault", "Knowledge directory to index")
-	fileShareDir := flag.String("files", "./data/vault", "Shared LAN file vault directory")
+	fileShareDir := flag.String("files", "./data/vault", "Shared file vault directory")
 	ollamaURL := flag.String("ollama", "http://127.0.0.1:11434", "Local Ollama API URL")
-	webDir := flag.String("web", "./web/dist", "Compiled frontend directory")
+	webDir := flag.String("web", "", "Optional external frontend directory (defaults to embedded UI)")
 	flag.Parse()
 
 	id, err := crypto.NewIdentity()
@@ -44,7 +45,10 @@ func main() {
 
 	absVault, _ := filepath.Abs(*vaultDir)
 	absFiles, _ := filepath.Abs(*fileShareDir)
-	absWeb, _ := filepath.Abs(*webDir)
+	absWeb := ""
+	if *webDir != "" {
+		absWeb, _ = filepath.Abs(*webDir)
+	}
 
 	fileVault, err := filesync.NewFileVault(absFiles)
 	if err != nil {
@@ -53,6 +57,23 @@ func main() {
 
 	searchEng := search.NewEngine()
 	var srv *server.Server
+	var disc *discovery.Manager
+
+	tracker := ai.NewInferenceTracker(func(st ai.ModelStatus) {
+		if disc != nil {
+			ok, m := ollamaClient.DetectModels()
+			disc.UpdateSelf(ok, m, st)
+		}
+		if srv != nil {
+			srv.BroadcastEvent("model_status", st)
+		}
+	})
+
+	tun := tunnel.NewManager(*port, func(st tunnel.Status) {
+		if srv != nil {
+			srv.BroadcastEvent("tunnel_updated", st)
+		}
+	})
 
 	idx := indexer.New(absVault, func(snap indexer.Snapshot) {
 		searchEng.Rebuild(snap)
@@ -67,24 +88,27 @@ func main() {
 		log.Fatalf("initial scan: %v", err)
 	}
 
+	initModelStatus := tracker.Status()
 	selfPeer := discovery.Peer{
-		ID:          id.Fingerprint,
-		Name:        *nodeName,
-		Port:        *port,
-		PublicKey:   id.PublicB64,
-		Fingerprint: id.Fingerprint,
-		HasOllama:   hasOllama,
-		Models:      models,
-		LastSeen:    time.Now(),
+		ID:             id.Fingerprint,
+		Name:           *nodeName,
+		Port:           *port,
+		ConnectionMode: "lan",
+		PublicKey:      id.PublicB64,
+		Fingerprint:    id.Fingerprint,
+		HasOllama:      hasOllama,
+		Models:         models,
+		ModelStatus:    &initModelStatus,
+		LastSeen:       time.Now(),
 	}
 
-	disc := discovery.NewManager(selfPeer, func(peers []discovery.Peer) {
+	disc = discovery.NewManager(selfPeer, func(peers []discovery.Peer) {
 		if srv != nil {
 			srv.BroadcastEvent("peers_updated", peers)
 		}
 	})
 
-	srv = server.New(*port, id, disc, idx, searchEng, ollamaClient, fileVault, absWeb)
+	srv = server.New(*port, id, disc, idx, searchEng, ollamaClient, tracker, tun, fileVault, absWeb)
 
 	stopCh := make(chan struct{})
 	idx.StartWatcher(3*time.Second, stopCh)
@@ -111,5 +135,6 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	<-sigCh
 	close(stopCh)
+	tun.Stop()
 	_ = httpSrv.Close()
 }

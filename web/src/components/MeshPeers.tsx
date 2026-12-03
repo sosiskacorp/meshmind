@@ -1,26 +1,57 @@
 import React, { useState } from "react";
-import { Download, HardDriveUpload, MessageSquare, Network, ShieldCheck } from "lucide-react";
-import { ChatMessage, Peer, VaultFile, connectPeer, uploadFile } from "../api";
+import {
+  Check,
+  Copy,
+  Download,
+  Globe,
+  HardDriveUpload,
+  MessageSquare,
+  Network,
+  ShieldCheck
+} from "lucide-react";
+import {
+  ChatMessage,
+  ModelStatus,
+  Peer,
+  TunnelStatus,
+  VaultFile,
+  connectPeer,
+  setCustomTunnelUrl,
+  startTunnel,
+  stopTunnel,
+  uploadFile
+} from "../api";
 
 interface Props {
   selfNode: Peer;
+  lanUrl: string;
   peers: Peer[];
   files: VaultFile[];
   chatLog: ChatMessage[];
+  modelStatus: ModelStatus;
+  tunnel: TunnelStatus;
+  userName: string;
   onSendChat: (text: string) => void;
   onRefresh: () => void;
 }
 
 export const MeshPeers: React.FC<Props> = ({
   selfNode,
+  lanUrl,
   peers,
   files,
   chatLog,
+  modelStatus,
+  tunnel,
+  userName,
   onSendChat,
   onRefresh
 }) => {
   const [peerAddr, setPeerAddr] = useState("");
   const [connectErr, setConnectErr] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const [chatText, setChatText] = useState("");
   const [uploading, setUploading] = useState(false);
 
@@ -37,11 +68,43 @@ export const MeshPeers: React.FC<Props> = ({
     }
   };
 
+  const handleStartTunnel = async () => {
+    setTunnelBusy(true);
+    try {
+      await startTunnel();
+      onRefresh();
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleStopTunnel = async () => {
+    setTunnelBusy(true);
+    try {
+      await stopTunnel();
+      onRefresh();
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleApplyCustomUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await setCustomTunnelUrl(customUrl.trim());
+    onRefresh();
+  };
+
+  const handleCopy = (val: string) => {
+    navigator.clipboard?.writeText(val).catch(() => {});
+    setCopiedUrl(true);
+    setTimeout(() => setCopiedUrl(false), 1500);
+  };
+
   const handleUpload = async (file: File | undefined) => {
     if (!file) return;
     setUploading(true);
     try {
-      await uploadFile(file, selfNode.name);
+      await uploadFile(file, userName || selfNode.name);
       onRefresh();
     } finally {
       setUploading(false);
@@ -54,15 +117,86 @@ export const MeshPeers: React.FC<Props> = ({
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
+  const remoteInviteUrl = tunnel.publicUrl || tunnel.vpnUrl || lanUrl;
+
   return (
     <div className="mesh-layout">
-      {/* Left: LAN Peers + E2EE + File Vault */}
+      {/* Left: Remote WAN Access + Peers + File Vault */}
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        {/* No-Shared-Wi-Fi Access Card */}
         <div className="card list-stack">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
-              <Network size={16} color="#38bdf8" />
-              Узлы в LAN ({peers.length + 1})
+              <Globe size={16} color="var(--accent)" />
+              Доступ без общего Wi-Fi (WAN / VPN)
+            </h3>
+            <button
+              className="btn sm"
+              type="button"
+              onClick={() => handleCopy(remoteInviteUrl)}
+            >
+              {copiedUrl ? <Check size={13} color="var(--green)" /> : <Copy size={13} />}
+              {copiedUrl ? "Скопировано" : "Копировать ссылку"}
+            </button>
+          </div>
+
+          <div className="wan-box">
+            <div className="mono">LAN: {lanUrl}</div>
+            {tunnel.vpnUrl && <div className="mono" style={{ color: "var(--green)" }}>VPN / Tailscale: {tunnel.vpnUrl}</div>}
+            {tunnel.publicUrl && (
+              <div className="mono" style={{ color: "var(--accent)", fontWeight: 700 }}>
+                WAN Туннель ({tunnel.provider}): {tunnel.publicUrl}
+              </div>
+            )}
+            {tunnel.error && <div style={{ color: "var(--amber)", fontSize: 12 }}>{tunnel.error}</div>}
+          </div>
+
+          <div className="row-gap" style={{ flexWrap: "wrap" }}>
+            {!tunnel.active ? (
+              <button
+                className="btn primary sm"
+                type="button"
+                disabled={tunnelBusy}
+                onClick={handleStartTunnel}
+              >
+                {tunnelBusy ? "Запуск..." : "Запустить Cloudflare Tunnel (0 ₽)"}
+              </button>
+            ) : (
+              <button
+                className="btn sm"
+                type="button"
+                disabled={tunnelBusy}
+                onClick={handleStopTunnel}
+              >
+                Остановить туннель
+              </button>
+            )}
+            <span className="mono">
+              {tunnel.cloudflaredInstalled
+                ? "cloudflared найден в системе"
+                : "cloudflared не установлен (доступны Tailscale / ZeroTier / свой URL)"}
+            </span>
+          </div>
+
+          <form className="row-gap" onSubmit={handleApplyCustomUrl}>
+            <input
+              className="input"
+              value={customUrl}
+              onChange={(e) => setCustomUrl(e.target.value)}
+              placeholder="Свой внешний URL (Tailscale / ZeroTier / ngrok / HTTPS)"
+            />
+            <button className="btn sm" type="submit">
+              Указать
+            </button>
+          </form>
+        </div>
+
+        {/* Peers Card */}
+        <div className="card list-stack">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
+              <Network size={16} color="var(--accent)" />
+              Узлы сети ({peers.length + 1})
             </h3>
             <span className="pill green">
               <ShieldCheck size={13} />
@@ -72,10 +206,15 @@ export const MeshPeers: React.FC<Props> = ({
 
           <div className="peer-card">
             <div>
-              <div style={{ fontWeight: 700, fontSize: 13.5 }}>{selfNode.name} (Вы)</div>
+              <div style={{ fontWeight: 700, fontSize: 13.5 }}>{selfNode.name} (Вы · {userName})</div>
               <div className="mono">
                 Port :{selfNode.port} · {selfNode.hasOllama ? `GPU Ollama (${selfNode.models.length})` : "CPU Node"}
               </div>
+              {modelStatus.busy && (
+                <div style={{ fontSize: 11.5, color: "var(--amber)", marginTop: 3, fontWeight: 600 }}>
+                  Занята: {modelStatus.model} — {modelStatus.activeUser}
+                </div>
+              )}
             </div>
             <span className="tag">LOCAL</span>
           </div>
@@ -85,10 +224,18 @@ export const MeshPeers: React.FC<Props> = ({
               <div>
                 <div style={{ fontWeight: 700, fontSize: 13.5 }}>{p.name}</div>
                 <div className="mono">
-                  {p.ip}:{p.port} · FP: {p.fingerprint}
+                  {p.baseUrl || `${p.ip}:${p.port}`} · FP: {p.fingerprint}
                 </div>
+                {p.modelStatus?.busy && (
+                  <div style={{ fontSize: 11.5, color: "var(--amber)", marginTop: 3, fontWeight: 600 }}>
+                    Занята: {p.modelStatus.model} — {p.modelStatus.activeUser}
+                  </div>
+                )}
               </div>
-              <span className="tag">{p.hasOllama ? `GPU (${p.models.length})` : "LAN"}</span>
+              <div className="row-gap">
+                {p.connectionMode === "wan" && <span className="tag">WAN</span>}
+                <span className="tag">{p.hasOllama ? `GPU (${p.models.length})` : "PEER"}</span>
+              </div>
             </div>
           ))}
 
@@ -97,19 +244,20 @@ export const MeshPeers: React.FC<Props> = ({
               className="input"
               value={peerAddr}
               onChange={(e) => setPeerAddr(e.target.value)}
-              placeholder="Ручное подключение (например 192.168.1.42:8765)"
+              placeholder="Добавить узел: 192.168.1.42:8765 или https://....trycloudflare.com"
             />
             <button className="btn primary" type="submit">
               Добавить
             </button>
           </form>
-          {connectErr && <div style={{ color: "#f87171", fontSize: 12 }}>{connectErr}</div>}
+          {connectErr && <div style={{ color: "var(--red)", fontSize: 12 }}>{connectErr}</div>}
         </div>
 
+        {/* File Vault */}
         <div className="card list-stack">
           <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
-            <HardDriveUpload size={16} color="#34d399" />
-            Общее LAN-хранилище файлов (SHA-256)
+            <HardDriveUpload size={16} color="var(--green)" />
+            Общее хранилище файлов (SHA-256)
           </h3>
 
           <label className="dropzone">
@@ -142,16 +290,16 @@ export const MeshPeers: React.FC<Props> = ({
       </div>
 
       {/* Right: Live WebSocket Room Chat */}
-      <div className="card chat-box" style={{ height: "100%", minHeight: 520 }}>
+      <div className="card chat-box" style={{ height: "100%", minHeight: 540 }}>
         <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
-          <MessageSquare size={16} color="#818cf8" />
-          Локальный P2P-чат (WebSocket)
+          <MessageSquare size={16} color="var(--accent-2)" />
+          P2P-чат комнаты (WebSocket)
         </h3>
 
         <div className="chat-messages">
           {chatLog.map((m) => (
-            <div className={`msg ${m.sender === selfNode.name ? "user" : "assistant"}`} key={m.id}>
-              <div style={{ fontSize: 11, opacity: 0.75, marginBottom: 3, fontWeight: 700 }}>{m.sender}</div>
+            <div className={`msg ${m.sender === (userName || selfNode.name) ? "user" : "assistant"}`} key={m.id}>
+              <div style={{ fontSize: 11, opacity: 0.78, marginBottom: 3, fontWeight: 700 }}>{m.sender}</div>
               <div>{m.text}</div>
             </div>
           ))}
@@ -170,7 +318,7 @@ export const MeshPeers: React.FC<Props> = ({
             className="input"
             value={chatText}
             onChange={(e) => setChatText(e.target.value)}
-            placeholder="Написать в комнату по локальной сети..."
+            placeholder="Написать в комнату (LAN / WAN)..."
           />
           <button className="btn primary" type="submit">
             Отправить

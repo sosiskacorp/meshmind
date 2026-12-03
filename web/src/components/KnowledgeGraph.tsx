@@ -4,6 +4,7 @@ import { DocumentDetail, GraphData, GraphNode, getDocument } from "../api";
 
 interface Props {
   graph: GraphData;
+  theme: string;
   onAskAboutFile: (fileName: string) => void;
 }
 
@@ -14,7 +15,7 @@ interface SimNode extends GraphNode {
   vy: number;
 }
 
-export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
+export const KnowledgeGraph: React.FC<Props> = ({ graph, theme, onAskAboutFile }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const simNodesRef = useRef<SimNode[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -42,6 +43,18 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
     canvas.width = width * dpr;
     canvas.height = height * dpr;
 
+    const cs = getComputedStyle(document.body);
+    const palette = {
+      accent: cs.getPropertyValue("--accent").trim() || "#38bdf8",
+      accent2: cs.getPropertyValue("--accent-2").trim() || "#818cf8",
+      text: cs.getPropertyValue("--text").trim() || "#f1f5f9",
+      surface: cs.getPropertyValue("--surface-solid").trim() || "#0f172a",
+      nodeBg: cs.getPropertyValue("--node-bg").trim() || "#1e293b",
+      nodeCodeBg: cs.getPropertyValue("--node-code-bg").trim() || "#0f766e",
+      edgeColor: cs.getPropertyValue("--edge-color").trim() || "rgba(148,163,184,0.25)",
+      border: cs.getPropertyValue("--border").trim() || "#475569"
+    };
+
     const prevMap = new Map(simNodesRef.current.map((n) => [n.id, n]));
     const nCount = graph.nodes.length || 1;
     simNodesRef.current = graph.nodes.map((node, i) => {
@@ -63,10 +76,8 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
       const nodes = simNodesRef.current;
       const idxMap = new Map(nodes.map((n, i) => [n.id, i]));
 
-      // Force-directed simulation
       for (let i = 0; i < nodes.length; i++) {
         if (i === dragIdxRef.current) continue;
-        // Gentle gravity to center
         nodes[i].vx += (width / 2 - nodes[i].x) * 0.0028;
         nodes[i].vy += (height / 2 - nodes[i].y) * 0.0028;
 
@@ -124,7 +135,6 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
         ctx.scale(dpr, dpr);
         ctx.clearRect(0, 0, width, height);
 
-        // Edges
         graph.edges.forEach((edge) => {
           const si = idxMap.get(edge.source);
           const ti = idxMap.get(edge.target);
@@ -137,23 +147,22 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
-          ctx.strokeStyle = active ? "rgba(56, 189, 248, 0.8)" : "rgba(148, 163, 184, 0.25)";
+          ctx.strokeStyle = active ? palette.accent : palette.edgeColor;
           ctx.lineWidth = active ? 2.4 : 1.2;
           ctx.stroke();
 
           if (active && edge.sharedTerm) {
             const mx = (a.x + b.x) / 2;
             const my = (a.y + b.y) / 2;
-            ctx.fillStyle = "rgba(17, 24, 39, 0.9)";
-            ctx.fillRect(mx - 42, my - 10, 84, 20);
-            ctx.fillStyle = "#38bdf8";
+            ctx.fillStyle = palette.surface;
+            ctx.fillRect(mx - 44, my - 10, 88, 20);
+            ctx.fillStyle = palette.accent;
             ctx.font = "600 10.5px Inter, sans-serif";
             ctx.textAlign = "center";
             ctx.fillText(`${edge.sharedTerm} (${Math.round(edge.weight * 100)}%)`, mx, my + 3);
           }
         });
 
-        // Nodes
         nodes.forEach((n) => {
           const isSelected = n.id === selectedId;
           const isHover = n.id === hoverId;
@@ -168,18 +177,18 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
 
           ctx.beginPath();
           ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = n.ext === ".go" ? "#0f766e" : "#1e293b";
+          ctx.fillStyle = n.ext === ".go" ? palette.nodeCodeBg : palette.nodeBg;
           ctx.fill();
           ctx.lineWidth = isSelected || isHover ? 2.6 : 1.5;
-          ctx.strokeStyle = isSelected ? "#38bdf8" : isHover ? "#818cf8" : "#475569";
+          ctx.strokeStyle = isSelected ? palette.accent : isHover ? palette.accent2 : palette.border;
           ctx.stroke();
 
-          ctx.fillStyle = "#f8fafc";
+          ctx.fillStyle = palette.text;
           ctx.font = "700 11px Inter, sans-serif";
           ctx.textAlign = "center";
           ctx.fillText(n.ext.toUpperCase().replace(".", ""), n.x, n.y + 4);
 
-          ctx.fillStyle = isSelected ? "#38bdf8" : "#e2e8f0";
+          ctx.fillStyle = isSelected ? palette.accent : palette.text;
           ctx.font = "600 12px Inter, sans-serif";
           ctx.fillText(n.label, n.x, n.y + r + 16);
         });
@@ -191,7 +200,7 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [graph, hoverId, selectedId]);
+  }, [graph, hoverId, selectedId, theme]);
 
   const hitTest = (clientX: number, clientY: number): number => {
     const canvas = canvasRef.current;
@@ -235,7 +244,7 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
           }}
         />
         <div className="graph-legend">
-          Узлов: {graph.nodes.length} · Семантических связей: {graph.edges.length} · Перетаскивайте узлы мышью
+          Узлов: {graph.nodes.length} · Связей: {graph.edges.length} · Перетаскивайте узлы мышью
         </div>
       </div>
 
@@ -245,7 +254,7 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 800, fontSize: 15 }}>
-                  <FileCode2 size={16} color="#38bdf8" />
+                  <FileCode2 size={16} color="var(--accent)" />
                   {docDetail.name}
                 </div>
                 <div className="mono">{docDetail.relPath} · {docDetail.wordCount} слов · sha256:{docDetail.hash}</div>
@@ -271,7 +280,7 @@ export const KnowledgeGraph: React.FC<Props> = ({ graph, onAskAboutFile }) => {
             <pre className="doc-preview">{docDetail.content}</pre>
           </>
         ) : (
-          <div style={{ color: "#94a3b8", fontSize: 13 }}>Выберите узел на графе для просмотра содержимого.</div>
+          <div style={{ color: "var(--muted)", fontSize: 13 }}>Выберите узел на графе для просмотра содержимого.</div>
         )}
       </div>
     </div>

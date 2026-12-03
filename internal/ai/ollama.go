@@ -32,7 +32,7 @@ type AskResponse struct {
 	Citations []Citation `json:"citations"`
 }
 
-// OllamaClient interacts with a local Ollama instance and LAN GPU peer proxies.
+// OllamaClient interacts with a local Ollama instance and LAN/WAN GPU peer proxies.
 type OllamaClient struct {
 	baseURL string
 	client  *http.Client
@@ -41,7 +41,7 @@ type OllamaClient struct {
 func NewOllamaClient(baseURL string) *OllamaClient {
 	return &OllamaClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: 60 * time.Second},
+		client:  &http.Client{Timeout: 90 * time.Second},
 	}
 }
 
@@ -110,14 +110,18 @@ func (o *OllamaClient) Chat(model, systemPrompt, userPrompt string) (string, err
 	return strings.TrimSpace(parsed.Message.Content), nil
 }
 
-// AnswerWithRAG answers a question using hybrid search hits and either local Ollama, a LAN GPU peer (with X25519 E2EE), or extractive fallback.
+// AnswerWithRAG answers a question using hybrid search hits and either local Ollama (serialized via tracker),
+// a remote LAN/WAN GPU peer (with X25519 E2EE), or extractive fallback.
 func (o *OllamaClient) AnswerWithRAG(
+	senderName string,
+	localNodeName string,
 	question string,
 	model string,
 	hits []search.SearchHit,
 	id *crypto.Identity,
 	remoteBaseURL string,
 	remotePubKey string,
+	tracker *InferenceTracker,
 ) AskResponse {
 	citations := make([]Citation, 0, len(hits))
 	var ctxBuilder strings.Builder
@@ -142,12 +146,12 @@ func (o *OllamaClient) AnswerWithRAG(
 	sysPrompt := "Ты локальный AI-ассистент базы знаний MeshMind. Отвечай чётко, технически грамотно и строго на основе переданных фрагментов документов. В ответе ссылайся на источники в формате [1], [2]. Если информации в контексте недостаточно, честно укажи это."
 	userPrompt := fmt.Sprintf("Контекст из базы знаний:\n%s\nВопрос пользователя: %s", ctxBuilder.String(), question)
 
-	// Route to LAN GPU peer with E2EE envelope if remoteBaseURL is specified
+	// Route to remote LAN/WAN GPU peer with E2EE envelope if remoteBaseURL is specified
 	if remoteBaseURL != "" && id != nil && remotePubKey != "" {
-		if ans, err := o.askRemotePeerE2EE(id, remoteBaseURL, remotePubKey, model, sysPrompt, userPrompt); err == nil && ans != "" {
+		if ans, err := o.askRemotePeerE2EE(id, senderName, remoteBaseURL, remotePubKey, model, sysPrompt, userPrompt); err == nil && ans != "" {
 			return AskResponse{
 				Answer:    ans,
-				Provider:  "LAN GPU Peer (E2EE X25519)",
+				Provider:  "Удалённый GPU Peer (E2EE X25519)",
 				Model:     model,
 				Encrypted: true,
 				Citations: citations,
@@ -155,9 +159,17 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 	}
 
-	// Local Ollama
+	// Local Ollama (serialized through InferenceTracker so teammates see who is using the GPU)
 	if model != "" {
-		if ans, err := o.Chat(model, sysPrompt, userPrompt); err == nil && ans != "" {
+		var release func()
+		if tracker != nil {
+			release = tracker.Acquire(senderName, localNodeName, model)
+		}
+		ans, err := o.Chat(model, sysPrompt, userPrompt)
+		if release != nil {
+			release()
+		}
+		if err == nil && ans != "" {
 			return AskResponse{
 				Answer:    ans,
 				Provider:  "Локальная Ollama",
@@ -200,6 +212,7 @@ type ProxyEnvelope struct {
 }
 
 type ProxyPayload struct {
+	SenderName   string `json:"senderName"`
 	Model        string `json:"model"`
 	SystemPrompt string `json:"systemPrompt"`
 	UserPrompt   string `json:"userPrompt"`
@@ -207,6 +220,7 @@ type ProxyPayload struct {
 
 func (o *OllamaClient) askRemotePeerE2EE(
 	id *crypto.Identity,
+	senderName string,
 	remoteBaseURL string,
 	remotePubKey string,
 	model string,
@@ -214,6 +228,7 @@ func (o *OllamaClient) askRemotePeerE2EE(
 	userPrompt string,
 ) (string, error) {
 	innerRaw, err := json.Marshal(ProxyPayload{
+		SenderName:   senderName,
 		Model:        model,
 		SystemPrompt: sysPrompt,
 		UserPrompt:   userPrompt,

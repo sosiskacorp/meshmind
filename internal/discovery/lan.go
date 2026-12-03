@@ -5,39 +5,46 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"meshmind/internal/ai"
 )
 
 const BeaconPort = 48291
 
-// Peer represents a MeshMind node discovered in the local network or connected manually.
+// Peer represents a MeshMind node discovered in LAN or connected remotely over WAN/VPN.
 type Peer struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	IP          string    `json:"ip"`
-	Port        int       `json:"port"`
-	PublicKey   string    `json:"publicKey"`
-	Fingerprint string    `json:"fingerprint"`
-	HasOllama   bool      `json:"hasOllama"`
-	Models      []string  `json:"models"`
-	LastSeen    time.Time `json:"lastSeen"`
-	Manual      bool      `json:"manual"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	IP             string          `json:"ip"`
+	Port           int             `json:"port"`
+	BaseURL        string          `json:"baseUrl"`
+	ConnectionMode string          `json:"connectionMode"`
+	PublicKey      string          `json:"publicKey"`
+	Fingerprint    string          `json:"fingerprint"`
+	HasOllama      bool            `json:"hasOllama"`
+	Models         []string        `json:"models"`
+	ModelStatus    *ai.ModelStatus `json:"modelStatus,omitempty"`
+	LastSeen       time.Time       `json:"lastSeen"`
+	Manual         bool            `json:"manual"`
 }
 
 type beaconPacket struct {
-	Type        string   `json:"type"`
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Port        int      `json:"port"`
-	PublicKey   string   `json:"publicKey"`
-	Fingerprint string   `json:"fingerprint"`
-	HasOllama   bool     `json:"hasOllama"`
-	Models      []string `json:"models"`
+	Type        string          `json:"type"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Port        int             `json:"port"`
+	PublicKey   string          `json:"publicKey"`
+	Fingerprint string          `json:"fingerprint"`
+	HasOllama   bool            `json:"hasOllama"`
+	Models      []string        `json:"models"`
+	ModelStatus *ai.ModelStatus `json:"modelStatus,omitempty"`
 }
 
-// Manager handles UDP LAN beacons and manual peer registration.
+// Manager handles UDP LAN beacons and manual LAN/WAN peer registration.
 type Manager struct {
 	mu       sync.RWMutex
 	self     Peer
@@ -46,6 +53,9 @@ type Manager struct {
 }
 
 func NewManager(self Peer, onChange func([]Peer)) *Manager {
+	if self.ConnectionMode == "" {
+		self.ConnectionMode = "lan"
+	}
 	return &Manager{
 		self:     self,
 		peers:    make(map[string]Peer),
@@ -53,11 +63,13 @@ func NewManager(self Peer, onChange func([]Peer)) *Manager {
 	}
 }
 
-// UpdateSelf updates local node metadata (e.g., detected Ollama models).
-func (m *Manager) UpdateSelf(hasOllama bool, models []string) {
+// UpdateSelf updates local node metadata (detected Ollama models & live GPU busy state).
+func (m *Manager) UpdateSelf(hasOllama bool, models []string, modelStatus ai.ModelStatus) {
 	m.mu.Lock()
 	m.self.HasOllama = hasOllama
 	m.self.Models = models
+	stCopy := modelStatus
+	m.self.ModelStatus = &stCopy
 	m.mu.Unlock()
 }
 
@@ -68,7 +80,7 @@ func (m *Manager) Self() Peer {
 	return m.self
 }
 
-// Peers returns all active peers (excluding expired non-manual ones).
+// Peers returns all active peers.
 func (m *Manager) Peers() []Peer {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -87,21 +99,44 @@ func (m *Manager) GetPeer(id string) (Peer, bool) {
 	return p, ok
 }
 
-// ConnectManual queries a remote MeshMind node over HTTP to register it even when Wi-Fi blocks UDP broadcast.
-func (m *Manager) ConnectManual(address string) (Peer, error) {
-	addr := strings.TrimSpace(address)
-	addr = strings.TrimPrefix(addr, "http://")
-	addr = strings.TrimPrefix(addr, "https://")
-	addr = strings.TrimSuffix(addr, "/")
+// ResolvePeerURL returns the HTTP/HTTPS base URL for contacting a peer.
+func ResolvePeerURL(p Peer) string {
+	if p.BaseURL != "" {
+		return strings.TrimRight(p.BaseURL, "/")
+	}
+	return fmt.Sprintf("http://%s:%d", p.IP, p.Port)
+}
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://" + addr + "/api/status")
+// ConnectManual queries a remote MeshMind node over HTTP or HTTPS (for Cloudflare Tunnel, Tailscale, ZeroTier, or LAN IP:port).
+func (m *Manager) ConnectManual(address string) (Peer, error) {
+	raw := strings.TrimSpace(address)
+	raw = strings.TrimRight(raw, "/")
+	if raw == "" {
+		return Peer{}, fmt.Errorf("пустой адрес узла")
+	}
+
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		if strings.Contains(raw, ".trycloudflare.com") || strings.Contains(raw, ".ngrok") {
+			raw = "https://" + raw
+		} else {
+			raw = "http://" + raw
+		}
+	}
+
+	parsedURL, err := url.Parse(raw)
+	if err != nil || parsedURL.Host == "" {
+		return Peer{}, fmt.Errorf("некорректный адрес: %s", address)
+	}
+	baseURL := parsedURL.Scheme + "://" + parsedURL.Host
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(baseURL + "/api/status")
 	if err != nil {
-		return Peer{}, fmt.Errorf("connect %s: %w", addr, err)
+		return Peer{}, fmt.Errorf("не удалось подключиться к %s: %w", baseURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Peer{}, fmt.Errorf("peer returned HTTP %d", resp.StatusCode)
+		return Peer{}, fmt.Errorf("узел вернул HTTP %d", resp.StatusCode)
 	}
 
 	var status struct {
@@ -111,12 +146,18 @@ func (m *Manager) ConnectManual(address string) (Peer, error) {
 		return Peer{}, err
 	}
 	if status.Node.ID == "" || status.Node.ID == m.self.ID {
-		return Peer{}, fmt.Errorf("invalid or self node")
+		return Peer{}, fmt.Errorf("некорректный узел или попытка подключить самого себя")
 	}
 
-	host, _, err := net.SplitHostPort(addr)
-	if err == nil && host != "" {
+	host := parsedURL.Hostname()
+	if host != "" {
 		status.Node.IP = host
+	}
+	status.Node.BaseURL = baseURL
+	if parsedURL.Scheme == "https" || strings.Contains(host, "trycloudflare") || strings.Contains(host, "ngrok") {
+		status.Node.ConnectionMode = "wan"
+	} else {
+		status.Node.ConnectionMode = "lan"
 	}
 	status.Node.LastSeen = time.Now()
 	status.Node.Manual = true
@@ -127,7 +168,6 @@ func (m *Manager) ConnectManual(address string) (Peer, error) {
 
 // Start launches the UDP discovery listener, broadcast sender, and stale-peer reaper.
 func (m *Manager) Start(stopCh <-chan struct{}) {
-	// Listener socket (falls back gracefully if another local instance already holds BeaconPort)
 	go func() {
 		addr := &net.UDPAddr{IP: net.IPv4zero, Port: BeaconPort}
 		conn, err := net.ListenUDP("udp4", addr)
@@ -136,7 +176,7 @@ func (m *Manager) Start(stopCh <-chan struct{}) {
 		}
 		defer conn.Close()
 
-		buf := make([]byte, 4096)
+		buf := make([]byte, 8192)
 		for {
 			select {
 			case <-stopCh:
@@ -155,21 +195,24 @@ func (m *Manager) Start(stopCh <-chan struct{}) {
 			if pkt.ID == "" || pkt.ID == m.self.ID {
 				continue
 			}
+			ipStr := remoteAddr.IP.String()
 			m.upsertPeer(Peer{
-				ID:          pkt.ID,
-				Name:        pkt.Name,
-				IP:          remoteAddr.IP.String(),
-				Port:        pkt.Port,
-				PublicKey:   pkt.PublicKey,
-				Fingerprint: pkt.Fingerprint,
-				HasOllama:   pkt.HasOllama,
-				Models:      pkt.Models,
-				LastSeen:    time.Now(),
+				ID:             pkt.ID,
+				Name:           pkt.Name,
+				IP:             ipStr,
+				Port:           pkt.Port,
+				BaseURL:        fmt.Sprintf("http://%s:%d", ipStr, pkt.Port),
+				ConnectionMode: "lan",
+				PublicKey:      pkt.PublicKey,
+				Fingerprint:    pkt.Fingerprint,
+				HasOllama:      pkt.HasOllama,
+				Models:         pkt.Models,
+				ModelStatus:    pkt.ModelStatus,
+				LastSeen:       time.Now(),
 			})
 		}
 	}()
 
-	// Broadcaster + reaper
 	go func() {
 		conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4bcast, Port: BeaconPort})
 		if err == nil {
@@ -193,6 +236,7 @@ func (m *Manager) Start(stopCh <-chan struct{}) {
 				Fingerprint: self.Fingerprint,
 				HasOllama:   self.HasOllama,
 				Models:      self.Models,
+				ModelStatus: self.ModelStatus,
 			}
 			if raw, err := json.Marshal(pkt); err == nil {
 				_, _ = conn.Write(raw)

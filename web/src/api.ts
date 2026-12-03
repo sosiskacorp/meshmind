@@ -1,12 +1,34 @@
+export interface ModelStatus {
+  busy: boolean;
+  model?: string;
+  activeUser?: string;
+  sourceNode?: string;
+  startedAt?: string;
+  queueLength: number;
+  queueUsers?: string[];
+}
+
+export interface TunnelStatus {
+  active: boolean;
+  provider: string;
+  publicUrl: string;
+  vpnUrl?: string;
+  cloudflaredInstalled: boolean;
+  error?: string;
+}
+
 export interface Peer {
   id: string;
   name: string;
   ip: string;
   port: number;
+  baseUrl?: string;
+  connectionMode?: string;
   publicKey: string;
   fingerprint: string;
   hasOllama: boolean;
   models: string[];
+  modelStatus?: ModelStatus;
   lastSeen: string;
   manual: boolean;
 }
@@ -18,6 +40,8 @@ export interface StatusResponse {
   chunkCount: number;
   peerCount: number;
   fileCount: number;
+  modelStatus: ModelStatus;
+  tunnel: TunnelStatus;
 }
 
 export interface GraphNode {
@@ -126,17 +150,27 @@ export async function searchHybrid(q: string): Promise<SearchHit[]> {
   return r.json();
 }
 
-export async function getAIModels(): Promise<{ available: boolean; models: string[]; peers: Peer[] }> {
+export async function getAIModels(): Promise<{
+  available: boolean;
+  models: string[];
+  peers: Peer[];
+  modelStatus: ModelStatus;
+}> {
   const r = await fetch("/api/ai/models");
-  if (!r.ok) return { available: false, models: [], peers: [] };
+  if (!r.ok) return { available: false, models: [], peers: [], modelStatus: { busy: false, queueLength: 0 } };
   return r.json();
 }
 
-export async function askRAG(question: string, model: string, peerId: string): Promise<AskResponse> {
+export async function askRAG(
+  question: string,
+  model: string,
+  peerId: string,
+  userName: string
+): Promise<AskResponse> {
   const r = await fetch("/api/ai/ask", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, model, peerId })
+    body: JSON.stringify({ question, model, peerId, userName })
   });
   if (!r.ok) throw new Error("AI request failed");
   return r.json();
@@ -154,6 +188,30 @@ export async function connectPeer(address: string): Promise<Peer> {
     body: JSON.stringify({ address })
   });
   if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function getTunnelStatus(): Promise<TunnelStatus> {
+  const r = await fetch("/api/tunnel/status");
+  return r.json();
+}
+
+export async function startTunnel(): Promise<TunnelStatus> {
+  const r = await fetch("/api/tunnel/start", { method: "POST" });
+  return r.json();
+}
+
+export async function stopTunnel(): Promise<TunnelStatus> {
+  const r = await fetch("/api/tunnel/stop", { method: "POST" });
+  return r.json();
+}
+
+export async function setCustomTunnelUrl(url: string): Promise<TunnelStatus> {
+  const r = await fetch("/api/tunnel/custom", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url })
+  });
   return r.json();
 }
 
