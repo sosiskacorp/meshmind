@@ -315,11 +315,12 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 
 		ans, err := o.ChatStream(reqCtx, model, sysPrompt, userPrompt, prof, onChunk)
+		wasCanceled := errors.Is(err, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled))
 		if release != nil {
 			release()
 		}
 
-		if errors.Is(err, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled)) {
+		if wasCanceled {
 			partial := strings.TrimSpace(ans)
 			if partial != "" {
 				partial += "\n\n[Генерация остановлена пользователем]"
