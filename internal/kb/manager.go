@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -19,6 +20,7 @@ var nonSlugRe = regexp.MustCompile(`[^a-zA-Z0-9а-яА-ЯёЁ_-]+`)
 
 // FilterParams defines simultaneous multi-filter criteria for KB materials & visual graph.
 type FilterParams struct {
+	SessionID  string
 	Query      string
 	CategoryID string
 	TopicID    string
@@ -45,6 +47,7 @@ type TaxonomyResponse struct {
 // MaterialView combines indexed document content with full persisted KB metadata.
 type MaterialView struct {
 	ID             string    `json:"id"`
+	SessionID      string    `json:"sessionId,omitempty"`
 	Title          string    `json:"title"`
 	Name           string    `json:"name"`
 	RelPath        string    `json:"relPath"`
@@ -67,6 +70,7 @@ type MaterialView struct {
 
 // CreateMaterialReq holds inputs for creating a new material.
 type CreateMaterialReq struct {
+	SessionID  string   `json:"sessionId"`
 	Title      string   `json:"title"`
 	Content    string   `json:"content"`
 	CategoryID string   `json:"categoryId"`
@@ -130,11 +134,26 @@ func (m *Manager) ensureDefaults() {
 	m.ReconcileWithDocs(m.indexer.Snapshot().Docs)
 }
 
+func sessionFromRelPath(relPath string) string {
+	clean := strings.TrimPrefix(filepath.ToSlash(relPath), "/")
+	if strings.HasPrefix(clean, "sessions/") {
+		parts := strings.Split(clean, "/")
+		if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+			return store.NormalizeSessionID(parts[1])
+		}
+	}
+	return store.DefaultSessionID
+}
+
 // ReconcileWithDocs ensures every indexed vault file has KB metadata in the persistent store.
 func (m *Manager) ReconcileWithDocs(docs []indexer.Document) {
 	_ = m.store.Update(func(st *store.DBState) {
 		for _, d := range docs {
-			if _, ok := st.Materials[d.ID]; ok {
+			if existing, ok := st.Materials[d.ID]; ok {
+				if existing.SessionID == "" {
+					existing.SessionID = sessionFromRelPath(d.RelPath)
+					st.Materials[d.ID] = existing
+				}
 				continue
 			}
 			if _, deleted := st.DeletedMaterials[d.ID]; deleted {
@@ -144,6 +163,7 @@ func (m *Manager) ReconcileWithDocs(docs []indexer.Document) {
 			title := extractTitle(d.Name, d.Content)
 			st.Materials[d.ID] = store.MaterialMeta{
 				ID:             d.ID,
+				SessionID:      sessionFromRelPath(d.RelPath),
 				Title:          title,
 				RelPath:        d.RelPath,
 				AuthorID:       "system-seed",
@@ -213,11 +233,21 @@ func (m *Manager) CreateTopic(name, categoryID string) (store.Topic, error) {
 }
 
 func (m *Manager) Taxonomy() TaxonomyResponse {
+	return m.TaxonomyBySession("")
+}
+
+// TaxonomyBySession returns categories, topics, and authors/tags filtered to sessionID when non-empty.
+func (m *Manager) TaxonomyBySession(sessionID string) TaxonomyResponse {
 	st := m.store.Snapshot()
 	authorMap := make(map[string]string)
 	tagSet := make(map[string]bool)
+	filterSID := strings.TrimSpace(sessionID) != ""
+	targetSID := store.NormalizeSessionID(sessionID)
 
 	for _, meta := range st.Materials {
+		if filterSID && store.NormalizeSessionID(meta.SessionID) != targetSID {
+			continue
+		}
 		if meta.AuthorID != "" {
 			authorMap[meta.AuthorID] = meta.AuthorName
 		}
@@ -263,12 +293,24 @@ func (m *Manager) CreateMaterial(req CreateMaterialReq) (MaterialView, error) {
 		authorName = "Участник"
 	}
 
+	sid := store.NormalizeSessionID(req.SessionID)
 	slug := sanitizeFilename(title)
 	relPath := slug + ".md"
-	fullPath := filepath.Join(m.vaultDir, relPath)
+	if sid != store.DefaultSessionID {
+		relPath = path.Join("sessions", sid, slug+".md")
+	}
+	fullPath := filepath.Join(m.vaultDir, filepath.FromSlash(relPath))
 	if _, err := os.Stat(fullPath); err == nil {
-		relPath = fmt.Sprintf("%s_%s.md", slug, shortHash(title+time.Now().String())[:4])
-		fullPath = filepath.Join(m.vaultDir, relPath)
+		uniq := fmt.Sprintf("%s_%s.md", slug, shortHash(title+time.Now().String())[:4])
+		if sid != store.DefaultSessionID {
+			relPath = path.Join("sessions", sid, uniq)
+		} else {
+			relPath = uniq
+		}
+		fullPath = filepath.Join(m.vaultDir, filepath.FromSlash(relPath))
+	}
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		return MaterialView{}, err
 	}
 
 	content := strings.TrimSpace(req.Content)
@@ -292,6 +334,7 @@ func (m *Manager) CreateMaterial(req CreateMaterialReq) (MaterialView, error) {
 
 	meta := store.MaterialMeta{
 		ID:             docID,
+		SessionID:      sid,
 		Title:          title,
 		RelPath:        relPath,
 		AuthorID:       authorID,
@@ -410,6 +453,72 @@ func (m *Manager) DeleteMaterial(id string) error {
 
 	_, _ = m.indexer.ScanOnce()
 	return nil
+}
+
+// ClearSessionMaterials deletes all KB materials belonging to sessionID from disk and store, then re-indexes.
+func (m *Manager) ClearSessionMaterials(sessionID string) (int, error) {
+	sid := store.NormalizeSessionID(sessionID)
+	docs := m.indexer.Snapshot().Docs
+	m.ReconcileWithDocs(docs)
+
+	type target struct {
+		id      string
+		relPath string
+	}
+	var targets []target
+	seen := make(map[string]bool)
+
+	st := m.store.Snapshot()
+	for id, meta := range st.Materials {
+		if store.NormalizeSessionID(meta.SessionID) == sid {
+			targets = append(targets, target{id: id, relPath: meta.RelPath})
+			seen[id] = true
+		}
+	}
+	for _, d := range docs {
+		if seen[d.ID] {
+			continue
+		}
+		if _, deleted := st.DeletedMaterials[d.ID]; deleted {
+			continue
+		}
+		if sessionFromRelPath(d.RelPath) == sid {
+			targets = append(targets, target{id: d.ID, relPath: d.RelPath})
+			seen[d.ID] = true
+		}
+	}
+
+	for _, t := range targets {
+		if t.relPath != "" {
+			_ = os.Remove(filepath.Join(m.vaultDir, filepath.FromSlash(t.relPath)))
+		}
+	}
+	if sid != store.DefaultSessionID {
+		_ = os.RemoveAll(filepath.Join(m.vaultDir, "sessions", sid))
+	} else {
+		_ = os.RemoveAll(filepath.Join(m.vaultDir, "projects"))
+	}
+
+	now := time.Now()
+	err := m.store.Update(func(state *store.DBState) {
+		for _, t := range targets {
+			delete(state.Materials, t.id)
+			state.DeletedMaterials[t.id] = now
+		}
+		keptEdges := make([]store.CustomEdge, 0, len(state.CustomEdges))
+		for _, e := range state.CustomEdges {
+			if !seen[e.Source] && !seen[e.Target] {
+				keptEdges = append(keptEdges, e)
+			}
+		}
+		state.CustomEdges = keptEdges
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	_, _ = m.indexer.ScanOnce()
+	return len(targets), nil
 }
 
 func cleanTags(tags []string) []string {

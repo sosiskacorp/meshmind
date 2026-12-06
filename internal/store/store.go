@@ -29,6 +29,7 @@ type WorkspaceSession struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description,omitempty"`
 	PinHash     string    `json:"pinHash,omitempty"`
+	OwnerID     string    `json:"ownerId,omitempty"`
 	CreatedBy   string    `json:"createdBy"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
@@ -50,9 +51,10 @@ type Topic struct {
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
-// MaterialMeta holds authorship, edit audit trail, categorization, and tags for a document.
+// MaterialMeta holds authorship, edit audit trail, categorization, session scope, and tags for a document.
 type MaterialMeta struct {
 	ID             string    `json:"id"`
+	SessionID      string    `json:"sessionId,omitempty"`
 	Title          string    `json:"title"`
 	RelPath        string    `json:"relPath"`
 	AuthorID       string    `json:"authorId"`
@@ -392,6 +394,51 @@ func (s *Store) AIHistoryForSession(sessionID string) []AITurn {
 		}
 	}
 	return out
+}
+
+// ClearChatForSession deletes all persisted chat messages for sessionID and optionally appends an audit notice.
+func (s *Store) ClearChatForSession(sessionID string, notice *ChatMessage) (int, error) {
+	sid := NormalizeSessionID(sessionID)
+	removed := 0
+	err := s.Update(func(st *DBState) {
+		kept := make([]ChatMessage, 0, len(st.ChatLog))
+		for _, m := range st.ChatLog {
+			if NormalizeSessionID(m.SessionID) == sid {
+				removed++
+				continue
+			}
+			kept = append(kept, m)
+		}
+		if notice != nil {
+			n := *notice
+			n.SessionID = sid
+			n.Text = strings.ReplaceAll(n.Text, "{count}", fmt.Sprintf("%d", removed))
+			kept = append(kept, n)
+			*notice = n
+		}
+		st.ChatLog = kept
+		touchSessionLocked(st, sid, time.Now())
+	})
+	return removed, err
+}
+
+// ClearAIHistoryForSession deletes all persisted AI RAG turns for sessionID.
+func (s *Store) ClearAIHistoryForSession(sessionID string) (int, error) {
+	sid := NormalizeSessionID(sessionID)
+	removed := 0
+	err := s.Update(func(st *DBState) {
+		kept := make([]AITurn, 0, len(st.AIHistory))
+		for _, t := range st.AIHistory {
+			if NormalizeSessionID(t.SessionID) == sid {
+				removed++
+				continue
+			}
+			kept = append(kept, t)
+		}
+		st.AIHistory = kept
+		touchSessionLocked(st, sid, time.Now())
+	})
+	return removed, err
 }
 
 func (s *Store) ExportChatMarkdown() string {

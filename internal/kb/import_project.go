@@ -29,6 +29,7 @@ type ProjectFileInput struct {
 
 // ImportProjectReq configures a multi-file, folder, or archive project import.
 type ImportProjectReq struct {
+	SessionID   string
 	ProjectName string
 	CategoryID  string
 	Tags        []string
@@ -143,8 +144,12 @@ func (m *Manager) ImportProject(req ImportProjectReq) (ImportProjectResult, erro
 		return ImportProjectResult{}, err
 	}
 
+	sid := store.NormalizeSessionID(req.SessionID)
 	projSlug := sanitizeFilename(projName)
 	baseRel := path.Join("projects", projSlug)
+	if sid != store.DefaultSessionID {
+		baseRel = path.Join("sessions", sid, "projects", projSlug)
+	}
 
 	type savedEntry struct {
 		docID   string
@@ -211,6 +216,7 @@ func (m *Manager) ImportProject(req ImportProjectReq) (ImportProjectResult, erro
 			tags := cleanTags(append(append([]string{}, baseTags...), item.extTag))
 			st.Materials[item.docID] = store.MaterialMeta{
 				ID:             item.docID,
+				SessionID:      sid,
 				Title:          item.title,
 				RelPath:        item.relPath,
 				AuthorID:       authorID,

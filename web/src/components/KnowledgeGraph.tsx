@@ -41,6 +41,7 @@ interface Props {
   theme: string;
   userId: string;
   userName: string;
+  activeSessionId: string;
   onFiltersChange: (next: KBFilterParams) => void;
   onReloadKB: () => void;
   onAskAboutFile: (fileName: string) => void;
@@ -55,6 +56,7 @@ export const KnowledgeGraph: React.FC<Props> = ({
   theme,
   userId,
   userName,
+  activeSessionId,
   onFiltersChange,
   onReloadKB,
   onAskAboutFile,
@@ -116,7 +118,12 @@ export const KnowledgeGraph: React.FC<Props> = ({
     tags: string[];
   }) => {
     if (editorMode === "create") {
-      const created = await createMaterial({ ...data, authorId: userId, authorName: userName });
+      const created = await createMaterial({
+        ...data,
+        sessionId: activeSessionId,
+        authorId: userId,
+        authorName: userName
+      });
       setSelectedId(created.id);
       onNotify("База знаний", `Материал «${created.title}» создан`);
     } else if (editorMode === "edit" && selectedMat) {
@@ -465,8 +472,8 @@ export const KnowledgeGraph: React.FC<Props> = ({
               </button>
             ))}
             {materials.length === 0 && (
-              <div style={{ color: "var(--muted)", fontSize: 12.5 }}>
-                Нет материалов по выбранным фильтрам.
+              <div style={{ color: "var(--muted)", fontSize: 12.5, lineHeight: 1.5 }}>
+                В этой сессии пока нет материалов. Создайте заметку или загрузите проект через кнопку «Импорт».
               </div>
             )}
           </div>
@@ -603,6 +610,7 @@ export const KnowledgeGraph: React.FC<Props> = ({
 
       {importModal && (
         <ProjectImportModal
+          activeSessionId={activeSessionId}
           categories={taxonomy.categories}
           userId={userId}
           userName={userName}

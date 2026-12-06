@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Edit3, FileCode2, Sparkles, Trash2, Unlink, X } from "lucide-react";
 import { GraphEdge, MaterialView } from "../api";
+import { CodeBlockView, MarkdownView } from "./MarkdownView";
 
 interface Props {
   material: MaterialView | null;
@@ -47,6 +48,11 @@ export const MaterialInspector: React.FC<Props> = ({
   const [editingEdgeLabel, setEditingEdgeLabel] = useState("");
   const [quickTargetId, setQuickTargetId] = useState("");
   const [quickEdgeLabel, setQuickEdgeLabel] = useState("зависит от");
+  const [viewMode, setViewMode] = useState<"rich" | "raw">("rich");
+
+  const isMarkdownDoc =
+    !material?.ext ||
+    [".md", ".markdown", ".txt", ".rst"].includes((material.ext || "").toLowerCase());
 
   if (!material) {
     return (
@@ -240,7 +246,41 @@ export const MaterialInspector: React.FC<Props> = ({
         )}
       </div>
 
-      <pre className="doc-preview">{material.content}</pre>
+      {isMarkdownDoc ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Содержимое</span>
+            <div className="seg-inline" role="group" aria-label="Формат просмотра материала">
+              <button
+                type="button"
+                className={`seg-inline-btn ${viewMode === "rich" ? "active" : ""}`}
+                onClick={() => setViewMode("rich")}
+              >
+                Просмотр
+              </button>
+              <button
+                type="button"
+                className={`seg-inline-btn ${viewMode === "raw" ? "active" : ""}`}
+                onClick={() => setViewMode("raw")}
+              >
+                Исходник
+              </button>
+            </div>
+          </div>
+          {viewMode === "rich" ? (
+            <div className="doc-preview-rich">
+              <MarkdownView text={material.content} />
+            </div>
+          ) : (
+            <pre className="doc-preview">{material.content}</pre>
+          )}
+        </div>
+      ) : (
+        <CodeBlockView
+          code={material.content}
+          language={(material.ext || "").replace(/^\./, "") || "code"}
+        />
+      )}
     </div>
   );
 };

@@ -19,6 +19,46 @@ interface Props {
   onDoubleClickEmpty: () => void;
 }
 
+interface NodeFileStyle {
+  key: string;
+  label: string;
+  fill: string;
+  stroke: string;
+  text: string;
+}
+
+function getFileTypeStyle(ext?: string): NodeFileStyle {
+  const e = (ext || "").toLowerCase();
+  if (e === ".md" || e === ".markdown" || e === ".txt" || e === ".rst" || e === "") {
+    return { key: "doc", label: "MD / Текст", fill: "#1d4ed8", stroke: "#60a5fa", text: "#eff6ff" };
+  }
+  if (e === ".go") {
+    return { key: "go", label: "Go", fill: "#0e7490", stroke: "#22d3ee", text: "#ecfeff" };
+  }
+  if (e === ".ts" || e === ".tsx") {
+    return { key: "ts", label: "TypeScript", fill: "#4338ca", stroke: "#818cf8", text: "#eef2ff" };
+  }
+  if (e === ".js" || e === ".jsx" || e === ".mjs" || e === ".cjs") {
+    return { key: "js", label: "JavaScript", fill: "#b45309", stroke: "#fbbf24", text: "#fffbeb" };
+  }
+  if (e === ".py") {
+    return { key: "py", label: "Python", fill: "#047857", stroke: "#34d399", text: "#ecfdf5" };
+  }
+  if (e === ".cs" || e === ".java" || e === ".kt" || e === ".swift" || e === ".dart") {
+    return { key: "oop", label: "C# / JVM / Swift", fill: "#7e22ce", stroke: "#c084fc", text: "#faf5ff" };
+  }
+  if (e === ".rs" || e === ".c" || e === ".h" || e === ".cpp" || e === ".hpp" || e === ".cc") {
+    return { key: "sys", label: "C / C++ / Rust", fill: "#c2410c", stroke: "#fb923c", text: "#fff7ed" };
+  }
+  if (e === ".json" || e === ".yaml" || e === ".yml" || e === ".toml" || e === ".sql" || e === ".xml" || e === ".ini") {
+    return { key: "cfg", label: "Конфиг / SQL", fill: "#be185d", stroke: "#f472b6", text: "#fdf2f8" };
+  }
+  if (e === ".html" || e === ".htm" || e === ".css" || e === ".scss" || e === ".vue" || e === ".svelte") {
+    return { key: "web", label: "Web / UI", fill: "#0f766e", stroke: "#2dd4bf", text: "#f0fdfa" };
+  }
+  return { key: "other", label: "Другое", fill: "#475569", stroke: "#94a3b8", text: "#f8fafc" };
+}
+
 export const GraphCanvas: React.FC<Props> = ({
   graph,
   selectedId,
@@ -223,37 +263,41 @@ export const GraphCanvas: React.FC<Props> = ({
           const isHover = n.id === hoverId;
           const isLinkSource = linkMode && n.id === linkSourceId;
           const r = 17 + Math.min(9, Math.sqrt(n.wordCount) * 0.55);
+          const fStyle = getFileTypeStyle(n.ext);
 
           ctx.beginPath();
-          ctx.arc(n.x, n.y, r + (isSelected || isLinkSource ? 6 : 0), 0, Math.PI * 2);
+          ctx.arc(n.x, n.y, r + (isSelected || isLinkSource ? 6 : 2), 0, Math.PI * 2);
           if (isLinkSource) {
-            ctx.fillStyle = "rgba(168, 85, 247, 0.28)";
+            ctx.fillStyle = "rgba(168, 85, 247, 0.32)";
             ctx.fill();
           } else if (isSelected) {
-            ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
+            ctx.fillStyle = `${fStyle.stroke}44`;
+            ctx.fill();
+          } else {
+            ctx.fillStyle = `${fStyle.stroke}1f`;
             ctx.fill();
           }
 
           ctx.beginPath();
           ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = n.ext === ".go" ? palette.nodeCodeBg : palette.nodeBg;
+          ctx.fillStyle = fStyle.fill;
           ctx.fill();
-          ctx.lineWidth = isSelected || isHover || isLinkSource ? 2.5 : 1.5;
+          ctx.lineWidth = isSelected || isHover || isLinkSource ? 2.8 : 1.7;
           ctx.strokeStyle = isLinkSource
             ? palette.accent2
             : isSelected
-              ? palette.accent
+              ? "#ffffff"
               : isHover
                 ? palette.accent2
-                : palette.border;
+                : fStyle.stroke;
           ctx.stroke();
 
-          ctx.fillStyle = palette.text;
-          ctx.font = "700 10.5px Inter, sans-serif";
+          ctx.fillStyle = fStyle.text;
+          ctx.font = "700 10px Inter, sans-serif";
           ctx.textAlign = "center";
-          ctx.fillText(n.ext.toUpperCase().replace(".", ""), n.x, n.y + 4);
+          ctx.fillText((n.ext || ".md").toUpperCase().replace(".", ""), n.x, n.y + 4);
 
-          ctx.fillStyle = isSelected ? palette.accent : palette.text;
+          ctx.fillStyle = isSelected ? fStyle.stroke : palette.text;
           ctx.font = "600 11.5px Inter, sans-serif";
           ctx.fillText(n.label, n.x, n.y + r + 15);
         });
@@ -275,6 +319,15 @@ export const GraphCanvas: React.FC<Props> = ({
     const y = clientY - rect.top;
     return simNodesRef.current.findIndex((n) => Math.hypot(n.x - x, n.y - y) <= 28);
   };
+
+  const legendTypes = Array.from(
+    new Map(
+      graph.nodes.map((n) => {
+        const s = getFileTypeStyle(n.ext);
+        return [s.key, s];
+      })
+    ).values()
+  );
 
   return (
     <div className="graph-canvas-wrap">
@@ -325,7 +378,14 @@ export const GraphCanvas: React.FC<Props> = ({
         }}
       />
       <div className="graph-legend">
-        Узлов: {graph.nodes.length} · Связей: {graph.edges.length} · Двойной клик по пустому месту — создать узел
+        <span>Узлов: {graph.nodes.length} · Связей: {graph.edges.length}</span>
+        {legendTypes.map((lt) => (
+          <span key={lt.key} className="graph-legend-item">
+            <span className="graph-legend-dot" style={{ background: lt.stroke }} />
+            {lt.label}
+          </span>
+        ))}
+        <span className="desktop-only" style={{ opacity: 0.78 }}>· Двойной клик — новый узел</span>
       </div>
     </div>
   );

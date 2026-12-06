@@ -28,7 +28,12 @@ import {
   TunnelStatus,
   VaultFile,
   WorkspaceSession,
+  clearSessionAI,
+  clearSessionChat,
+  clearSessionFiles,
+  clearSessionKB,
   connectPeer,
+  deleteAllSessions,
   getAIHistory,
   getAIModels,
   getAIRuntime,
@@ -43,6 +48,7 @@ import {
   getStatus,
   getTaxonomy,
   joinSession,
+  setActiveUserName,
   setSessionToken,
   switchAIModel,
   unloadAIModels
@@ -175,6 +181,7 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
 
   const [sessions, setSessions] = useState<WorkspaceSession[]>([]);
+  const [isHost, setIsHost] = useState<boolean>(false);
   const [clients, setClients] = useState<ClientSession[]>([]);
   const [onlineCount, setOnlineCount] = useState(0);
   const [myClientId, setMyClientId] = useState("");
@@ -225,14 +232,14 @@ export default function App() {
 
   const kbReqSeqRef = useRef(0);
 
-  const loadKB = useCallback(async (activeFilters?: KBFilterParams) => {
+  const loadKB = useCallback(async (activeFilters?: KBFilterParams, overrideSessionId?: string) => {
     const seq = ++kbReqSeqRef.current;
-    const f = activeFilters ?? filtersRef.current;
+    const f = { ...(activeFilters ?? filtersRef.current), sessionId: overrideSessionId ?? activeSessionRef.current };
     try {
       const [gr, mats, tax] = await Promise.all([
         getGraph(f),
         getMaterials(f),
-        getTaxonomy()
+        getTaxonomy(f.sessionId)
       ]);
       if (seq !== kbReqSeqRef.current) return;
       setGraph(gr);
@@ -263,19 +270,23 @@ export default function App() {
       setSessions(res.sessions || []);
       setClients(res.clients || []);
       setOnlineCount(res.onlineCount || 0);
+      setIsHost(Boolean(res.isHost));
     } catch {
       // ignore
     }
   }, []);
 
   const loadSessionScopedData = useCallback(async (sid: string) => {
-    const [aih, ch] = await Promise.all([
+    const [aih, ch, fl] = await Promise.all([
       getAIHistory(sid),
-      getChatHistory(sid).catch(() => [])
+      getChatHistory(sid).catch(() => []),
+      getFiles(sid)
     ]);
     setAiHistory(aih || []);
     setChatLog(ch || []);
-  }, []);
+    setFiles(fl || []);
+    await loadKB(filtersRef.current, sid);
+  }, [loadKB]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -321,7 +332,7 @@ export default function App() {
         getPeers(),
         getAIModels(),
         getAIHistory(resolvedSid),
-        getFiles(),
+        getFiles(resolvedSid),
         getChatHistory(resolvedSid).catch(() => []),
         getAIRuntime(),
         getConnectInfo().catch(() => null),
@@ -340,7 +351,8 @@ export default function App() {
       setSessions(sessRes.sessions || []);
       setClients(sessRes.clients || []);
       setOnlineCount(sessRes.onlineCount ?? st.onlineCount ?? 0);
-      await loadKB(filtersRef.current);
+      setIsHost(Boolean(sessRes.isHost));
+      await loadKB(filtersRef.current, resolvedSid);
     } catch {
       // backend still starting
     }
@@ -437,11 +449,46 @@ export default function App() {
             if (sid === activeSessionRef.current && tabRef.current !== "chat") setUnreadChat((c) => c + 1);
             notify(`Новое сообщение (${cm.sender})`, cm.text);
           }
+        } else if (msg.type === "chat_cleared") {
+          const sid = msg.payload?.sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setChatLog(msg.payload?.notice ? [msg.payload.notice] : []);
+            notify(
+              "Чат очищен",
+              `${msg.payload?.clearedBy || "Администратор"} очистил историю (${msg.payload?.count ?? 0})`
+            );
+          }
+          refreshSessionsState();
+        } else if (msg.type === "ai_history_cleared") {
+          const sid = msg.payload?.sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setAiHistory([]);
+            notify(
+              "История AI очищена",
+              `${msg.payload?.clearedBy || "Администратор"} очистил ответы ИИ (${msg.payload?.count ?? 0})`
+            );
+          }
+          refreshSessionsState();
         } else if (msg.type === "file_added") {
-          setFiles((prev) => [msg.payload, ...prev.filter((f) => f.id !== msg.payload.id)]);
-          notify("Новый файл в комнате", msg.payload.name);
+          const sid = msg.payload?.sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setFiles((prev) => [msg.payload, ...prev.filter((f) => f.id !== msg.payload.id)]);
+            notify("Новый файл в комнате", msg.payload.name);
+          }
         } else if (msg.type === "file_deleted") {
-          setFiles((prev) => prev.filter((f) => f.id !== msg.payload?.id));
+          const sid = msg.payload?.sessionId;
+          if (!sid || sid === activeSessionRef.current) {
+            setFiles((prev) => prev.filter((f) => f.id !== msg.payload?.id));
+          }
+        } else if (msg.type === "files_cleared") {
+          const sid = msg.payload?.sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setFiles([]);
+            notify(
+              "Файлы очищены",
+              `${msg.payload?.clearedBy || "Администратор"} очистил хранилище (${msg.payload?.count ?? 0})`
+            );
+          }
         } else if (msg.type === "peers_updated") {
           setPeers(msg.payload || []);
         } else if (msg.type === "sessions_updated") {
@@ -509,9 +556,18 @@ export default function App() {
             turn.question
           );
         } else if (msg.type === "kb_updated" || msg.type === "graph_updated") {
-          loadKB(filtersRef.current);
+          loadKB(filtersRef.current, activeSessionRef.current);
           if (msg.type === "kb_updated" && msg.payload?.kind === "sync") {
             notify("P2P База знаний", "Получены обновления материалов от пира");
+          } else if (
+            msg.type === "kb_updated" &&
+            msg.payload?.kind === "kb_cleared" &&
+            msg.payload?.sessionId === activeSessionRef.current
+          ) {
+            notify(
+              "База знаний очищена",
+              `${msg.payload?.clearedBy || "Администратор"} удалил ${msg.payload?.count ?? 0} материалов`
+            );
           }
         }
       } catch {
@@ -526,6 +582,44 @@ export default function App() {
 
   const effectiveName = profile?.nickname || status?.node.name || "Участник";
   const effectiveUserId = profile?.userId || status?.node.id || "local-user";
+
+  useEffect(() => {
+    setActiveUserName(effectiveName);
+  }, [effectiveName]);
+
+  const activeSessionObj = sessions.find((s) => s.id === activeSessionId);
+  const activeSessionName = activeSessionObj?.name || "Общая сессия";
+  const activeSessionHasPin = Boolean(activeSessionObj?.hasPin);
+  const canManageSession = Boolean(isHost || activeSessionObj?.canManage);
+
+  const handleClearChat = async () => {
+    const res = await clearSessionChat(activeSessionId);
+    setChatLog(res.notice ? [res.notice] : []);
+    refreshSessionsState();
+  };
+
+  const handleClearAI = async () => {
+    await clearSessionAI(activeSessionId);
+    setAiHistory([]);
+    refreshSessionsState();
+  };
+
+  const handleClearFiles = async () => {
+    await clearSessionFiles(activeSessionId);
+    setFiles([]);
+  };
+
+  const handleClearKB = async () => {
+    const res = await clearSessionKB(activeSessionId);
+    if (res.notice) setChatLog((prev) => [...prev, res.notice!]);
+    await loadKB(filtersRef.current, activeSessionId);
+  };
+
+  const handleDeleteAllSessions = async () => {
+    const res = await deleteAllSessions();
+    await switchToSession("default");
+    notify("Сессии удалены", `Удалено дополнительных сессий: ${res.deleted}`);
+  };
 
   const saveProfileNickname = (nick: string) => {
     const clean = nick.trim();
@@ -551,10 +645,6 @@ export default function App() {
       })
     );
   };
-
-  const activeSessionObj = sessions.find((s) => s.id === activeSessionId);
-  const activeSessionName = activeSessionObj?.name || "Общая сессия";
-  const activeSessionHasPin = Boolean(activeSessionObj?.hasPin);
 
   const handleTabSwitch = (next: TabId) => {
     setTab(next);
@@ -779,8 +869,9 @@ export default function App() {
               theme={theme}
               userId={effectiveUserId}
               userName={effectiveName}
+              activeSessionId={activeSessionId}
               onFiltersChange={setFilters}
-              onReloadKB={() => loadKB(filters)}
+              onReloadKB={() => loadKB(filters, activeSessionId)}
               onAskAboutFile={(fileName) => {
                 setRagPrompt(`Объясни ключевые идеи и структуру файла ${fileName}`);
                 handleTabSwitch("rag");
@@ -800,9 +891,11 @@ export default function App() {
               userId={effectiveUserId}
               activeSessionId={activeSessionId}
               activeSessionName={activeSessionName}
+              canManageSession={canManageSession}
               initialPrompt={ragPrompt}
               onSwitchModel={handleSwitchModel}
               onUnloadModels={handleUnloadModels}
+              onClearAI={handleClearAI}
               onNotify={notify}
             />
           )}
@@ -813,11 +906,15 @@ export default function App() {
               files={files}
               chatLog={chatLog}
               userName={effectiveName}
+              activeSessionId={activeSessionId}
               activeSessionName={activeSessionName}
+              canManageSession={canManageSession}
               onlineCount={onlineCount}
               onSendChat={sendWsChat}
               onOpenSessions={() => setShowSessions(true)}
-              onRefresh={loadAll}
+              onClearChat={handleClearChat}
+              onClearFiles={handleClearFiles}
+              onRefresh={() => loadSessionScopedData(activeSessionId)}
               onNotify={notify}
             />
           )}
@@ -908,8 +1005,16 @@ export default function App() {
           sessions={sessions}
           clients={clients}
           activeSessionId={activeSessionId}
+          activeSessionName={activeSessionName}
           myClientId={myClientId}
+          userId={effectiveUserId}
           userName={effectiveName}
+          isHost={isHost}
+          canManageActiveSession={canManageSession}
+          chatCount={chatLog.length}
+          aiCount={aiHistory.length}
+          fileCount={files.length}
+          materialCount={materials.length}
           unreadBySession={unreadBySession}
           pendingPinSessionId={pendingPinSessionId}
           baseInviteUrl={connectInfo?.bestUrl || status?.lanUrl || ""}
@@ -917,6 +1022,11 @@ export default function App() {
           onCopy={handleCopyText}
           onSwitchSession={switchToSession}
           onRefreshSessions={refreshSessionsState}
+          onClearChat={handleClearChat}
+          onClearAI={handleClearAI}
+          onClearFiles={handleClearFiles}
+          onClearKB={handleClearKB}
+          onDeleteAllSessions={handleDeleteAllSessions}
           onNotify={notify}
           onClose={() => {
             setShowSessions(false);

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"meshmind/internal/discovery"
 	"meshmind/internal/kb"
 	"meshmind/internal/search"
+	"meshmind/internal/store"
 )
 
 func parseFilterParams(r *http.Request) kb.FilterParams {
@@ -25,6 +27,7 @@ func parseFilterParams(r *http.Request) kb.FilterParams {
 		}
 	}
 	return kb.FilterParams{
+		SessionID:  store.NormalizeSessionID(q.Get("sessionId")),
 		Query:      strings.TrimSpace(q.Get("q")),
 		CategoryID: strings.TrimSpace(q.Get("categoryId")),
 		TopicID:    strings.TrimSpace(q.Get("topicId")),
@@ -74,21 +77,40 @@ func (s *Server) handleDocByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	sid := s.sessionIDFromQuery(r)
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	hits := s.search.Search(q, 10)
-	if hits == nil {
-		hits = []search.SearchHit{}
+	allowedIDs := s.kb.SessionDocIDs(sid)
+	rawHits := s.search.Search(q, 30)
+	hits := make([]search.SearchHit, 0, 10)
+	for _, h := range rawHits {
+		if allowedIDs[h.Chunk.DocID] {
+			hits = append(hits, h)
+			if len(hits) >= 10 {
+				break
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, hits)
 }
 
 func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
-	filtered := s.kb.FilterMaterials(parseFilterParams(r))
+	fp := parseFilterParams(r)
+	if !s.requireSessionAccess(w, r, fp.SessionID) {
+		return
+	}
+	filtered := s.kb.FilterMaterials(fp)
 	writeJSON(w, http.StatusOK, s.kb.FilterGraph(s.search.Graph(), filtered))
 }
 
 func (s *Server) handleKBTaxonomy(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.kb.Taxonomy())
+	sid := s.sessionIDFromQuery(r)
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.kb.TaxonomyBySession(sid))
 }
 
 func (s *Server) handleKBCategories(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +158,11 @@ func (s *Server) handleKBTopics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleKBMaterials(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		list := s.kb.FilterMaterials(parseFilterParams(r))
+		fp := parseFilterParams(r)
+		if !s.requireSessionAccess(w, r, fp.SessionID) {
+			return
+		}
+		list := s.kb.FilterMaterials(fp)
 		if list == nil {
 			list = []kb.MaterialView{}
 		}
@@ -146,19 +172,56 @@ func (s *Server) handleKBMaterials(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
+		if strings.TrimSpace(req.SessionID) == "" {
+			req.SessionID = r.URL.Query().Get("sessionId")
+		}
+		req.SessionID = store.NormalizeSessionID(req.SessionID)
+		if !s.requireSessionAccess(w, r, req.SessionID) {
+			return
+		}
 		mat, err := s.kb.CreateMaterial(req)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		s.BroadcastEvent("kb_updated", map[string]string{
-			"kind":   "material_created",
-			"id":     mat.ID,
-			"title":  mat.Title,
-			"author": mat.AuthorName,
+			"kind":      "material_created",
+			"id":        mat.ID,
+			"sessionId": req.SessionID,
+			"title":     mat.Title,
+			"author":    mat.AuthorName,
 		})
 		go s.pushBundleToPeers()
 		writeJSON(w, http.StatusOK, mat)
+	case http.MethodDelete:
+		sid := s.sessionIDFromQuery(r)
+		if !s.requireSessionManage(w, r, sid) {
+			return
+		}
+		count, err := s.kb.ClearSessionMaterials(sid)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		actor := s.actorNameFromRequest(r)
+		notice := store.ChatMessage{
+			ID:        fmt.Sprintf("sys-%d", time.Now().UnixNano()),
+			SessionID: sid,
+			Sender:    "MeshMind",
+			Text:      fmt.Sprintf("%s очистил базу знаний сессии (%d матер.)", actor, count),
+			Encrypted: true,
+			CreatedAt: time.Now(),
+		}
+		_ = s.store.AppendChat(notice)
+		s.BroadcastSessionEvent(sid, "chat", notice)
+		s.BroadcastEvent("kb_updated", map[string]any{
+			"kind":      "kb_cleared",
+			"sessionId": sid,
+			"clearedBy": actor,
+			"count":     count,
+		})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, map[string]any{"cleared": count, "notice": notice})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -214,6 +277,10 @@ func (s *Server) handleKBImportProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sid := store.NormalizeSessionID(r.FormValue("sessionId"))
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
 	projectName := strings.TrimSpace(r.FormValue("projectName"))
 	categoryID := strings.TrimSpace(r.FormValue("categoryId"))
 	authorID := strings.TrimSpace(r.FormValue("authorId"))
@@ -269,6 +336,7 @@ func (s *Server) handleKBImportProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := s.kb.ImportProject(kb.ImportProjectReq{
+		SessionID:   sid,
 		ProjectName: projectName,
 		CategoryID:  categoryID,
 		Tags:        tags,
@@ -285,12 +353,13 @@ func (s *Server) handleKBImportProject(w http.ResponseWriter, r *http.Request) {
 
 	if finalize {
 		// Count auto-generated graph edges scoped to this newly imported project topic.
-		filtered := s.kb.FilterMaterials(kb.FilterParams{TopicID: res.TopicID})
+		filtered := s.kb.FilterMaterials(kb.FilterParams{SessionID: sid, TopicID: res.TopicID})
 		gr := s.kb.FilterGraph(s.search.Graph(), filtered)
 		res.AutoEdges = len(gr.Edges)
 
 		s.BroadcastEvent("kb_updated", map[string]any{
 			"kind":          "project_imported",
+			"sessionId":     sid,
 			"projectName":   res.ProjectName,
 			"importedFiles": res.ImportedFiles,
 			"autoEdges":     res.AutoEdges,
@@ -397,6 +466,9 @@ func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pushBundleToPeers() {
+	if s.discovery == nil {
+		return
+	}
 	peers := s.discovery.Peers()
 	if len(peers) == 0 {
 		return
@@ -415,6 +487,9 @@ func (s *Server) pushBundleToPeers() {
 }
 
 func (s *Server) pullAndPushAllPeers() int {
+	if s.discovery == nil {
+		return 0
+	}
 	peers := s.discovery.Peers()
 	client := &http.Client{Timeout: 4 * time.Second}
 	totalMerged := 0

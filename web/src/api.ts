@@ -93,6 +93,8 @@ export interface WorkspaceSession {
   description?: string;
   hasPin: boolean;
   unlocked: boolean;
+  canManage?: boolean;
+  ownerId?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -116,6 +118,7 @@ export interface SessionsResponse {
   sessions: WorkspaceSession[];
   clients: ClientSession[];
   onlineCount: number;
+  isHost?: boolean;
 }
 
 export interface JoinSessionResponse {
@@ -153,6 +156,7 @@ export interface TaxonomyResponse {
 
 export interface MaterialView {
   id: string;
+  sessionId?: string;
   title: string;
   name: string;
   relPath: string;
@@ -174,6 +178,7 @@ export interface MaterialView {
 }
 
 export interface KBFilterParams {
+  sessionId?: string;
   q?: string;
   categoryId?: string;
   topicId?: string;
@@ -271,6 +276,7 @@ export interface AskResponse {
 
 export interface VaultFile {
   id: string;
+  sessionId?: string;
   name: string;
   size: number;
   sha256: string;
@@ -291,6 +297,7 @@ export interface ChatMessage {
 function buildFilterQS(f?: KBFilterParams): string {
   if (!f) return "";
   const p = new URLSearchParams();
+  if (f.sessionId) p.set("sessionId", f.sessionId);
   if (f.q?.trim()) p.set("q", f.q.trim());
   if (f.categoryId) p.set("categoryId", f.categoryId);
   if (f.topicId) p.set("topicId", f.topicId);
@@ -303,6 +310,11 @@ function buildFilterQS(f?: KBFilterParams): string {
 }
 
 const SESSION_TOKEN_KEY = "meshmind_session_token";
+let activeUserName = "";
+
+export function setActiveUserName(nick: string): void {
+  activeUserName = nick.trim();
+}
 
 export function getSessionToken(): string {
   try {
@@ -329,6 +341,9 @@ function withSessionHeaders(headersInit?: HeadersInit): Headers {
   const tok = getSessionToken();
   if (tok && !h.has("X-Session-Token")) {
     h.set("X-Session-Token", tok);
+  }
+  if (activeUserName && !h.has("X-User-Name-Uri")) {
+    h.set("X-User-Name-Uri", encodeURIComponent(activeUserName));
   }
   return h;
 }
@@ -370,8 +385,8 @@ export const getStatus = (): Promise<StatusResponse> =>
 export const getGraph = (filters?: KBFilterParams): Promise<GraphData> =>
   requestJSON(`/api/graph${buildFilterQS(filters)}`, undefined, "Failed to load graph");
 
-export const getTaxonomy = (): Promise<TaxonomyResponse> =>
-  requestJSON("/api/kb/taxonomy", undefined, "Failed to load taxonomy");
+export const getTaxonomy = (sessionId = "default"): Promise<TaxonomyResponse> =>
+  requestJSON(`/api/kb/taxonomy?sessionId=${encodeURIComponent(sessionId)}`, undefined, "Failed to load taxonomy");
 
 export const getMaterials = (filters?: KBFilterParams): Promise<MaterialView[]> =>
   requestOrFallback(`/api/kb/materials${buildFilterQS(filters)}`, []);
@@ -383,6 +398,7 @@ export const createTopic = (name: string, categoryId: string): Promise<Topic> =>
   sendJSON("/api/kb/topics", "POST", { name, categoryId });
 
 export const createMaterial = (payload: {
+  sessionId?: string;
   title: string;
   content: string;
   categoryId: string;
@@ -434,8 +450,8 @@ export function deleteEdge(
 export const syncKBWithPeers = (): Promise<{ merged: number }> =>
   requestOrFallback("/api/sync/pull", { merged: 0 }, { method: "POST" });
 
-export const searchHybrid = (q: string): Promise<SearchHit[]> =>
-  requestOrFallback(`/api/search?q=${encodeURIComponent(q)}`, []);
+export const searchHybrid = (q: string, sessionId = "default"): Promise<SearchHit[]> =>
+  requestOrFallback(`/api/search?q=${encodeURIComponent(q)}&sessionId=${encodeURIComponent(sessionId)}`, []);
 
 export const getAIModels = (): Promise<{
   available: boolean;
@@ -559,10 +575,12 @@ export async function setCustomTunnelUrl(url: string): Promise<TunnelStatus> {
   return r.json();
 }
 
-export const getFiles = (): Promise<VaultFile[]> => requestJSON("/api/files");
+export const getFiles = (sessionId = "default"): Promise<VaultFile[]> =>
+  requestOrFallback(`/api/files?sessionId=${encodeURIComponent(sessionId)}`, []);
 
-export function uploadFile(file: File, uploader: string): Promise<VaultFile> {
+export function uploadFile(file: File, uploader: string, sessionId = "default"): Promise<VaultFile> {
   const fd = new FormData();
+  fd.append("sessionId", sessionId);
   fd.append("file", file);
   fd.append("uploader", uploader);
   return requestJSON("/api/files/upload", { method: "POST", body: fd });
@@ -582,6 +600,7 @@ export interface ImportProjectResult {
 }
 
 export function importProject(payload: {
+  sessionId?: string;
   files: File[];
   paths: string[];
   projectName: string;
@@ -592,6 +611,7 @@ export function importProject(payload: {
   finalize?: boolean;
 }): Promise<ImportProjectResult> {
   const fd = new FormData();
+  fd.append("sessionId", payload.sessionId || "default");
   fd.append("projectName", payload.projectName);
   fd.append("categoryId", payload.categoryId);
   fd.append("tags", payload.tags.join(","));
@@ -608,6 +628,18 @@ export function importProject(payload: {
 export const getChatHistory = (sessionId = "default"): Promise<ChatMessage[]> =>
   requestJSON(`/api/chat?sessionId=${encodeURIComponent(sessionId)}`);
 
+export const clearSessionChat = (sessionId: string): Promise<{ cleared: number; notice?: ChatMessage }> =>
+  sendJSON(`/api/chat?sessionId=${encodeURIComponent(sessionId)}`, "DELETE");
+
+export const clearSessionAI = (sessionId: string): Promise<{ cleared: number }> =>
+  sendJSON(`/api/ai/history?sessionId=${encodeURIComponent(sessionId)}`, "DELETE");
+
+export const clearSessionFiles = (sessionId: string): Promise<{ cleared: number }> =>
+  sendJSON(`/api/files?sessionId=${encodeURIComponent(sessionId)}`, "DELETE");
+
+export const clearSessionKB = (sessionId: string): Promise<{ cleared: number; notice?: ChatMessage }> =>
+  sendJSON(`/api/kb/materials?sessionId=${encodeURIComponent(sessionId)}`, "DELETE");
+
 export const getSessions = (): Promise<SessionsResponse> =>
   requestOrFallback("/api/sessions", { sessions: [], clients: [], onlineCount: 0 });
 
@@ -616,8 +648,12 @@ export const createSession = (payload: {
   description?: string;
   pin?: string;
   createdBy: string;
+  ownerId?: string;
 }): Promise<{ session: WorkspaceSession; token: string }> =>
   sendJSON("/api/sessions", "POST", payload);
+
+export const deleteAllSessions = (): Promise<{ deleted: number; sessionIds: string[] }> =>
+  sendJSON("/api/sessions", "DELETE");
 
 export const updateSession = (
   id: string,

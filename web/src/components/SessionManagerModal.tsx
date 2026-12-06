@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Check,
+  Download,
   Edit3,
   KeyRound,
   Layers,
@@ -8,6 +9,7 @@ import {
   Lock,
   LockOpen,
   Plus,
+  ShieldCheck,
   Trash2,
   UserX,
   Users
@@ -25,8 +27,16 @@ interface Props {
   sessions: WorkspaceSession[];
   clients: ClientSession[];
   activeSessionId: string;
+  activeSessionName: string;
   myClientId: string;
+  userId: string;
   userName: string;
+  isHost: boolean;
+  canManageActiveSession: boolean;
+  chatCount: number;
+  aiCount: number;
+  fileCount: number;
+  materialCount: number;
   unreadBySession: Record<string, number>;
   pendingPinSessionId?: string;
   baseInviteUrl: string;
@@ -34,6 +44,11 @@ interface Props {
   onCopy: (key: string, val: string) => void;
   onSwitchSession: (sessionId: string, pin?: string) => Promise<void>;
   onRefreshSessions: () => Promise<void>;
+  onClearChat: () => Promise<void>;
+  onClearAI: () => Promise<void>;
+  onClearFiles: () => Promise<void>;
+  onClearKB: () => Promise<void>;
+  onDeleteAllSessions: () => Promise<void>;
   onNotify: (title: string, body: string) => void;
   onClose: () => void;
 }
@@ -42,8 +57,16 @@ export const SessionManagerModal: React.FC<Props> = ({
   sessions,
   clients,
   activeSessionId,
+  activeSessionName,
   myClientId,
+  userId,
   userName,
+  isHost,
+  canManageActiveSession,
+  chatCount,
+  aiCount,
+  fileCount,
+  materialCount,
   unreadBySession,
   pendingPinSessionId,
   baseInviteUrl,
@@ -51,10 +74,16 @@ export const SessionManagerModal: React.FC<Props> = ({
   onCopy,
   onSwitchSession,
   onRefreshSessions,
+  onClearChat,
+  onClearAI,
+  onClearFiles,
+  onClearKB,
+  onDeleteAllSessions,
   onNotify,
   onClose
 }) => {
-  const [modalTab, setModalTab] = useState<"rooms" | "clients">("rooms");
+  const [modalTab, setModalTab] = useState<"rooms" | "clients" | "cleanup">("rooms");
+  const [confirmCleanupKey, setConfirmCleanupKey] = useState<string>("");
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -91,7 +120,8 @@ export const SessionManagerModal: React.FC<Props> = ({
         name: newName.trim(),
         description: newDesc.trim(),
         pin: newPin.trim(),
-        createdBy: userName
+        createdBy: userName,
+        ownerId: userId
       });
       const createdId = res.session.id;
       const enteredPin = newPin.trim();
@@ -220,20 +250,27 @@ export const SessionManagerModal: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="wizard-tabs">
+        <div className="wizard-tabs" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
           <button
             type="button"
             className={`wizard-tab ${modalTab === "rooms" ? "active" : ""}`}
             onClick={() => setModalTab("rooms")}
           >
-            Рабочие сессии ({sessions.length})
+            Сессии ({sessions.length})
           </button>
           <button
             type="button"
             className={`wizard-tab ${modalTab === "clients" ? "active" : ""}`}
             onClick={() => setModalTab("clients")}
           >
-            Участники онлайн ({onlineClientsCount})
+            Онлайн ({onlineClientsCount})
+          </button>
+          <button
+            type="button"
+            className={`wizard-tab ${modalTab === "cleanup" ? "active" : ""}`}
+            onClick={() => setModalTab("cleanup")}
+          >
+            Очистка
           </button>
         </div>
 
@@ -342,7 +379,7 @@ export const SessionManagerModal: React.FC<Props> = ({
                           {copiedKey === copyId ? <Check size={13} color="var(--green)" /> : <Link2 size={13} />}
                           {copiedKey === copyId ? "Скопировано" : "Ссылка"}
                         </button>
-                        {(!s.hasPin || s.unlocked) && (
+                        {(isHost || s.canManage) && (!s.hasPin || s.unlocked) && (
                           <button
                             className="btn sm"
                             type="button"
@@ -352,7 +389,7 @@ export const SessionManagerModal: React.FC<Props> = ({
                             <Edit3 size={13} />
                           </button>
                         )}
-                        {s.id !== "default" && (!s.hasPin || s.unlocked) && (
+                        {s.id !== "default" && (isHost || s.canManage) && (!s.hasPin || s.unlocked) && (
                           <button
                             className="btn sm danger"
                             type="button"
@@ -479,6 +516,146 @@ export const SessionManagerModal: React.FC<Props> = ({
               <Users size={13} />
               Всего онлайн: {onlineClientsCount} · Всего активных/недавних клиентов: {clients.length}
             </div>
+          </div>
+        )}
+
+        {modalTab === "cleanup" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div
+              className="wan-box"
+              style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700 }}>
+                  <ShieldCheck size={15} color={canManageActiveSession ? "var(--green)" : "var(--amber)"} />
+                  {isHost
+                    ? "Хост узла — полный контроль очистки"
+                    : canManageActiveSession
+                      ? `Создатель сессии «${activeSessionName}»`
+                      : "Участник — массовая очистка ограничена"}
+                </span>
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                  {canManageActiveSession
+                    ? `Операции применяются только к активной сессии «${activeSessionName}». Все участники получат системное уведомление.`
+                    : "Чтобы избежать хаоса в общей комнате, массовую очистку может выполнять только хост узла или создатель этой сессии."}
+                </span>
+              </div>
+              <a className="btn sm" href="/api/export/db">
+                <Download size={13} />
+                Скачать бэкап
+              </a>
+            </div>
+
+            <div className="cleanup-grid">
+              {[
+                { key: "chat", title: "История чата", count: chatCount, unit: "сообщ.", run: onClearChat },
+                { key: "ai", title: "История AI RAG", count: aiCount, unit: "ответов", run: onClearAI },
+                { key: "files", title: "Хранилище файлов", count: fileCount, unit: "файлов", run: onClearFiles },
+                { key: "kb", title: "База знаний и граф", count: materialCount, unit: "матер.", run: onClearKB }
+              ].map((item) => {
+                const isConfirming = confirmCleanupKey === item.key;
+                const disabled = busy || !canManageActiveSession || item.count === 0;
+                return (
+                  <div className="cleanup-card" key={item.key}>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 13.5 }}>{item.title}</div>
+                      <div className="mono">
+                        В сессии: {item.count} {item.unit}
+                      </div>
+                    </div>
+                    {isConfirming ? (
+                      <div className="row-gap">
+                        <button
+                          type="button"
+                          className="btn-danger btn-xs"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await item.run();
+                              setConfirmCleanupKey("");
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Подтвердить
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          onClick={() => setConfirmCleanupKey("")}
+                        >
+                          Отмена
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        disabled={disabled}
+                        onClick={() => setConfirmCleanupKey(item.key)}
+                      >
+                        <Trash2 size={13} />
+                        Очистить
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {isHost && (
+              <div className="cleanup-card danger">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5, color: "var(--red)" }}>
+                      Удалить все дополнительные сессии
+                    </div>
+                    <div className="mono">
+                      Дополнительных комнат: {sessions.filter((s) => s.id !== "default").length} · Базовая «Общая сессия» сохранится
+                    </div>
+                  </div>
+                  {confirmCleanupKey === "all_sessions" ? (
+                    <div className="row-gap">
+                      <button
+                        type="button"
+                        className="btn-danger btn-xs"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await onDeleteAllSessions();
+                            setConfirmCleanupKey("");
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Удалить все сессии
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => setConfirmCleanupKey("")}
+                      >
+                        Отмена
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={busy || sessions.filter((s) => s.id !== "default").length === 0}
+                      onClick={() => setConfirmCleanupKey("all_sessions")}
+                    >
+                      <Trash2 size={13} />
+                      Удалить все доп. сессии
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

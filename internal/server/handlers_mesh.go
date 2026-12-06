@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
 
+	"meshmind/internal/session"
 	"meshmind/internal/store"
 )
 
@@ -98,7 +100,32 @@ func (s *Server) handlePeerConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.vault.List())
+	sid := s.sessionIDFromQuery(r)
+	switch r.Method {
+	case http.MethodGet:
+		if !s.requireSessionAccess(w, r, sid) {
+			return
+		}
+		writeJSON(w, http.StatusOK, s.vault.ListBySession(sid))
+	case http.MethodDelete:
+		if !s.requireSessionManage(w, r, sid) {
+			return
+		}
+		count, err := s.vault.ClearSession(sid)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		actor := s.actorNameFromRequest(r)
+		s.BroadcastSessionEvent(sid, "files_cleared", map[string]any{
+			"sessionId": sid,
+			"clearedBy": actor,
+			"count":     count,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"cleared": count, "clearedBy": actor})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +136,10 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "multipart parse failed: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	sid := store.NormalizeSessionID(r.FormValue("sessionId"))
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, "missing file field", http.StatusBadRequest)
@@ -116,17 +147,17 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	uploader := r.FormValue("uploader")
+	uploader := strings.TrimSpace(r.FormValue("uploader"))
 	if uploader == "" {
 		uploader = s.discovery.Self().Name
 	}
 
-	vf, err := s.vault.Save(header.Filename, uploader, file)
+	vf, err := s.vault.SaveInSession(sid, header.Filename, uploader, file)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.BroadcastEvent("file_added", vf)
+	s.BroadcastSessionEvent(sid, "file_added", vf)
 	writeJSON(w, http.StatusOK, vf)
 }
 
@@ -137,18 +168,32 @@ func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	vf, diskPath, ok := s.vault.ResolvePath(id)
+	if !ok {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	sid := store.NormalizeSessionID(vf.SessionID)
+
 	switch r.Method {
 	case http.MethodGet:
-		vf, diskPath, ok := s.vault.ResolvePath(id)
-		if !ok {
-			http.Error(w, "file not found", http.StatusNotFound)
+		if !s.requireSessionAccess(w, r, sid) {
 			return
 		}
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", vf.Name))
 		http.ServeFile(w, r, diskPath)
 	case http.MethodDelete:
-		vf, ok, err := s.vault.Delete(id)
-		if !ok {
+		if !s.requireSessionAccess(w, r, sid) {
+			return
+		}
+		actor := s.actorNameFromRequest(r)
+		isOwner := s.sessions == nil || s.sessions.CanManage(s.sessionTokenFromRequest(r), isLoopbackRequest(r), sid) || strings.EqualFold(strings.TrimSpace(vf.UploadedBy), actor)
+		if !isOwner {
+			http.Error(w, session.ErrForbidden.Error(), http.StatusForbidden)
+			return
+		}
+		deleted, found, err := s.vault.Delete(id)
+		if !found {
 			http.Error(w, "file not found", http.StatusNotFound)
 			return
 		}
@@ -156,7 +201,11 @@ func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		s.BroadcastEvent("file_deleted", map[string]string{"id": id, "name": vf.Name})
+		s.BroadcastSessionEvent(sid, "file_deleted", map[string]string{
+			"id":        id,
+			"name":      deleted.Name,
+			"sessionId": sid,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -281,10 +330,44 @@ func (s *Server) handleTunnelCustom(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 	sid := s.sessionIDFromQuery(r)
-	if !s.requireSessionAccess(w, r, sid) {
-		return
+	switch r.Method {
+	case http.MethodGet:
+		if !s.requireSessionAccess(w, r, sid) {
+			return
+		}
+		writeJSON(w, http.StatusOK, s.store.ChatHistoryForSession(sid))
+	case http.MethodDelete:
+		if !s.requireSessionManage(w, r, sid) {
+			return
+		}
+		actor := s.actorNameFromRequest(r)
+		notice := store.ChatMessage{
+			ID:        fmt.Sprintf("sys-%d", time.Now().UnixNano()),
+			SessionID: sid,
+			Sender:    "MeshMind",
+			Text:      fmt.Sprintf("%s очистил историю чата ({count} сообщ.)", actor),
+			Encrypted: true,
+			CreatedAt: time.Now(),
+		}
+		count, err := s.store.ClearChatForSession(sid, &notice)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.BroadcastSessionEvent(sid, "chat_cleared", map[string]any{
+			"sessionId": sid,
+			"clearedBy": actor,
+			"count":     count,
+			"notice":    notice,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"cleared":   count,
+			"clearedBy": actor,
+			"notice":    notice,
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
-	writeJSON(w, http.StatusOK, s.store.ChatHistoryForSession(sid))
 }
 
 func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {

@@ -9,9 +9,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Square,
+  Trash2,
   User,
   Zap
 } from "lucide-react";
+import { MarkdownView } from "./MarkdownView";
 import {
   AIPromptPreset,
   AITurn,
@@ -36,9 +38,11 @@ interface Props {
   userId: string;
   activeSessionId: string;
   activeSessionName: string;
+  canManageSession?: boolean;
   initialPrompt?: string;
   onSwitchModel: (peerId: string, model: string, profile: string) => Promise<void>;
   onUnloadModels: () => Promise<void>;
+  onClearAI?: () => Promise<void>;
   onNotify?: (title: string, body: string) => void;
 }
 
@@ -87,9 +91,11 @@ export const RagChat: React.FC<Props> = ({
   userId,
   activeSessionId,
   activeSessionName,
+  canManageSession = false,
   initialPrompt,
   onSwitchModel,
   onUnloadModels,
+  onClearAI,
   onNotify
 }) => {
   const [query, setQuery] = useState("X25519 шифрование");
@@ -112,6 +118,7 @@ export const RagChat: React.FC<Props> = ({
   const [promptPreset, setPromptPreset] = useState("strict_rag");
   const [customPrompt, setCustomPrompt] = useState("");
   const [savingPrompt, setSavingPrompt] = useState(false);
+  const [confirmClearAI, setConfirmClearAI] = useState(false);
 
   useEffect(() => {
     getAIInstructions()
@@ -144,13 +151,13 @@ export const RagChat: React.FC<Props> = ({
   useEffect(() => {
     const timer = setTimeout(() => {
       if (query.trim()) {
-        searchHybrid(query).then(setHits).catch(() => {});
+        searchHybrid(query, activeSessionId).then(setHits).catch(() => {});
       } else {
         setHits([]);
       }
     }, 140);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, activeSessionId]);
 
   const gpuPeers = peers.filter((p) => p.hasOllama && p.models && p.models.length > 0);
   const selectedPeerObj = gpuPeers.find((p) => p.id === targetPeer);
@@ -444,6 +451,38 @@ export const RagChat: React.FC<Props> = ({
                   Отменить
                 </button>
               )}
+              {canManageSession && onClearAI && aiHistory.length > 0 && (
+                confirmClearAI ? (
+                  <>
+                    <button
+                      className="btn-danger btn-xs"
+                      type="button"
+                      onClick={async () => {
+                        await onClearAI();
+                        setConfirmClearAI(false);
+                      }}
+                    >
+                      Очистить ({aiHistory.length})
+                    </button>
+                    <button
+                      className="btn btn-xs"
+                      type="button"
+                      onClick={() => setConfirmClearAI(false)}
+                    >
+                      Отмена
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="btn btn-xs"
+                    type="button"
+                    onClick={() => setConfirmClearAI(true)}
+                    title="Очистить историю ИИ этой сессии"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )
+              )}
             </div>
           </div>
 
@@ -465,7 +504,13 @@ export const RagChat: React.FC<Props> = ({
                 </div>
 
                 <div className="msg assistant">
-                  <div>{turn.answer || (turn.streaming ? "Генерация ответа..." : "")}</div>
+                  {turn.answer ? (
+                    <MarkdownView text={turn.answer} />
+                  ) : (
+                    <div style={{ color: "var(--muted)" }}>
+                      {turn.streaming ? "Генерация ответа..." : ""}
+                    </div>
+                  )}
                   <div className="msg-meta">
                     {turn.encrypted && (
                       <Lock size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />

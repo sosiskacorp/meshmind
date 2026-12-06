@@ -6,7 +6,18 @@ import (
 	"time"
 
 	"meshmind/internal/search"
+	"meshmind/internal/store"
 )
+
+// SessionDocIDs returns the set of indexed document IDs belonging to sessionID.
+func (m *Manager) SessionDocIDs(sessionID string) map[string]bool {
+	items := m.FilterMaterials(FilterParams{SessionID: store.NormalizeSessionID(sessionID)})
+	out := make(map[string]bool, len(items))
+	for _, it := range items {
+		out[it.ID] = true
+	}
+	return out
+}
 
 func (m *Manager) GetMaterial(id string) (MaterialView, bool) {
 	list := m.FilterMaterials(FilterParams{})
@@ -50,13 +61,20 @@ func (m *Manager) FilterMaterials(f FilterParams) []MaterialView {
 		}
 	}
 
+	filterBySession := strings.TrimSpace(f.SessionID) != ""
+	targetSessionID := store.NormalizeSessionID(f.SessionID)
+
 	var out []MaterialView
 	for _, d := range docs {
 		if _, deleted := st.DeletedMaterials[d.ID]; deleted {
 			continue
 		}
 		meta := st.Materials[d.ID]
+		metaSID := store.NormalizeSessionID(meta.SessionID)
 
+		if filterBySession && metaSID != targetSessionID {
+			continue
+		}
 		if f.CategoryID != "" && meta.CategoryID != f.CategoryID {
 			continue
 		}
@@ -85,6 +103,7 @@ func (m *Manager) FilterMaterials(f FilterParams) []MaterialView {
 
 		out = append(out, MaterialView{
 			ID:             d.ID,
+			SessionID:      metaSID,
 			Title:          meta.Title,
 			Name:           d.Name,
 			RelPath:        d.RelPath,

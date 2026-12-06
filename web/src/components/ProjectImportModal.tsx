@@ -4,6 +4,7 @@ import { Category, ImportProjectResult, importProject } from "../api";
 import { PickedItem, PickStats, explainImportError, filterPickedFiles, formatBytes } from "../projectFilter";
 
 interface Props {
+  activeSessionId: string;
   categories: Category[];
   userId: string;
   userName: string;
@@ -15,6 +16,7 @@ interface Props {
 const BATCH_SIZE = 40;
 
 export const ProjectImportModal: React.FC<Props> = ({
+  activeSessionId,
   categories,
   userId,
   userName,
@@ -87,6 +89,7 @@ export const ProjectImportModal: React.FC<Props> = ({
         setProgress({ sent: start, total: picked.length });
 
         const res = await importProject({
+          sessionId: activeSessionId,
           files: chunk.map((it) => it.file),
           paths: chunk.map((it) => it.path),
           projectName: projectName.trim(),

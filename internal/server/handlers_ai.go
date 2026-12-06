@@ -9,6 +9,8 @@ import (
 
 	"meshmind/internal/ai"
 	"meshmind/internal/discovery"
+	"meshmind/internal/indexer"
+	"meshmind/internal/search"
 	"meshmind/internal/store"
 )
 
@@ -110,14 +112,35 @@ func (s *Server) handleAIInstructions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAIHistory(w http.ResponseWriter, r *http.Request) {
 	sid := s.sessionIDFromQuery(r)
-	if !s.requireSessionAccess(w, r, sid) {
-		return
+	switch r.Method {
+	case http.MethodGet:
+		if !s.requireSessionAccess(w, r, sid) {
+			return
+		}
+		hist := s.store.AIHistoryForSession(sid)
+		if hist == nil {
+			hist = []store.AITurn{}
+		}
+		writeJSON(w, http.StatusOK, hist)
+	case http.MethodDelete:
+		if !s.requireSessionManage(w, r, sid) {
+			return
+		}
+		count, err := s.store.ClearAIHistoryForSession(sid)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		actor := s.actorNameFromRequest(r)
+		s.BroadcastSessionEvent(sid, "ai_history_cleared", map[string]any{
+			"sessionId": sid,
+			"clearedBy": actor,
+			"count":     count,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"cleared": count, "clearedBy": actor})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
-	hist := s.store.AIHistoryForSession(sid)
-	if hist == nil {
-		hist = []store.AITurn{}
-	}
-	writeJSON(w, http.StatusOK, hist)
 }
 
 func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
@@ -172,8 +195,28 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	sessionHistory := s.store.AIHistoryForSession(sid)
 	maxChunks, _, _ := ai.ContextBudgetForProfile(prof)
 	searchQuery := ai.ExpandSearchQuery(q, sessionHistory)
-	hits := s.search.Search(searchQuery, maxChunks+2)
-	docs := s.indexer.Snapshot().Docs
+
+	var hits []search.SearchHit
+	var docs []indexer.Document
+	if s.kb != nil {
+		allowedIDs := s.kb.SessionDocIDs(sid)
+		for _, d := range s.indexer.Snapshot().Docs {
+			if allowedIDs[d.ID] {
+				docs = append(docs, d)
+			}
+		}
+		for _, h := range s.search.Search(searchQuery, (maxChunks+2)*3) {
+			if allowedIDs[h.Chunk.DocID] {
+				hits = append(hits, h)
+				if len(hits) >= maxChunks+2 {
+					break
+				}
+			}
+		}
+	} else {
+		hits = s.search.Search(searchQuery, maxChunks+2)
+		docs = s.indexer.Snapshot().Docs
+	}
 
 	sessionName := "Общая сессия"
 	for _, ws := range s.store.Snapshot().Sessions {
