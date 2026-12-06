@@ -564,6 +564,7 @@ export function importProject(payload: {
   tags: string[];
   authorId: string;
   authorName: string;
+  finalize?: boolean;
 }): Promise<ImportProjectResult> {
   const fd = new FormData();
   fd.append("projectName", payload.projectName);
@@ -571,6 +572,7 @@ export function importProject(payload: {
   fd.append("tags", payload.tags.join(","));
   fd.append("authorId", payload.authorId);
   fd.append("authorName", payload.authorName);
+  fd.append("finalize", payload.finalize === false ? "false" : "true");
   payload.files.forEach((file, idx) => {
     fd.append("files", file);
     fd.append("paths", payload.paths[idx] || file.name);

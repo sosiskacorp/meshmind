@@ -210,7 +210,7 @@ func (s *Server) handleKBImportProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		http.Error(w, "multipart parse failed: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, "Превышен размер запроса или число файлов в одном пакете — попробуйте меньшую папку или .zip", http.StatusBadRequest)
 		return
 	}
 
@@ -218,6 +218,7 @@ func (s *Server) handleKBImportProject(w http.ResponseWriter, r *http.Request) {
 	categoryID := strings.TrimSpace(r.FormValue("categoryId"))
 	authorID := strings.TrimSpace(r.FormValue("authorId"))
 	authorName := strings.TrimSpace(r.FormValue("authorName"))
+	finalize := r.FormValue("finalize") != "false"
 
 	var tags []string
 	if rawTags := strings.TrimSpace(r.FormValue("tags")); rawTags != "" {
@@ -274,6 +275,7 @@ func (s *Server) handleKBImportProject(w http.ResponseWriter, r *http.Request) {
 		AuthorID:    authorID,
 		AuthorName:  authorName,
 		Files:       inputs,
+		SkipScan:    !finalize,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -281,18 +283,20 @@ func (s *Server) handleKBImportProject(w http.ResponseWriter, r *http.Request) {
 	}
 	res.SkippedFiles += zipSkipped
 
-	// Count auto-generated graph edges scoped to this newly imported project topic.
-	filtered := s.kb.FilterMaterials(kb.FilterParams{TopicID: res.TopicID})
-	gr := s.kb.FilterGraph(s.search.Graph(), filtered)
-	res.AutoEdges = len(gr.Edges)
+	if finalize {
+		// Count auto-generated graph edges scoped to this newly imported project topic.
+		filtered := s.kb.FilterMaterials(kb.FilterParams{TopicID: res.TopicID})
+		gr := s.kb.FilterGraph(s.search.Graph(), filtered)
+		res.AutoEdges = len(gr.Edges)
 
-	s.BroadcastEvent("kb_updated", map[string]any{
-		"kind":          "project_imported",
-		"projectName":   res.ProjectName,
-		"importedFiles": res.ImportedFiles,
-		"autoEdges":     res.AutoEdges,
-	})
-	go s.pushBundleToPeers()
+		s.BroadcastEvent("kb_updated", map[string]any{
+			"kind":          "project_imported",
+			"projectName":   res.ProjectName,
+			"importedFiles": res.ImportedFiles,
+			"autoEdges":     res.AutoEdges,
+		})
+		go s.pushBundleToPeers()
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

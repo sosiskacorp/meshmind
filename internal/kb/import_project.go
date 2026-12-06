@@ -35,6 +35,7 @@ type ImportProjectReq struct {
 	AuthorID    string
 	AuthorName  string
 	Files       []ProjectFileInput
+	SkipScan    bool
 }
 
 // ImportProjectResult summarizes the outcome of importing a project into the KB.
@@ -227,7 +228,9 @@ func (m *Manager) ImportProject(req ImportProjectReq) (ImportProjectResult, erro
 		return ImportProjectResult{}, err
 	}
 
-	_, _ = m.indexer.ScanOnce()
+	if !req.SkipScan {
+		_, _ = m.indexer.ScanOnce()
+	}
 
 	return ImportProjectResult{
 		ProjectName:   projName,
