@@ -1,17 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Archive,
-  Bell,
-  BellOff,
-  BookOpen,
   Cpu,
   Layers,
   Lock,
+  MessageSquare,
   Network,
-  Palette,
   Search,
+  Settings,
   Share2,
-  Shield,
   SlidersHorizontal,
   User,
   UserPlus
@@ -53,15 +49,16 @@ import {
 } from "./api";
 import { KnowledgeGraph } from "./components/KnowledgeGraph";
 import { RagChat } from "./components/RagChat";
-import { MeshPeers } from "./components/MeshPeers";
+import { RoomChatVault } from "./components/RoomChatVault";
+import { NetworkPanel } from "./components/NetworkPanel";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { BackupModal } from "./components/BackupModal";
 import { ConnectWizardModal } from "./components/ConnectWizardModal";
 import { HelpCenterModal } from "./components/HelpCenterModal";
 import { SessionManagerModal } from "./components/SessionManagerModal";
-import { MobileSettingsSheet } from "./components/MobileSettingsSheet";
+import { SettingsModal } from "./components/SettingsModal";
 
-type TabId = "graph" | "rag" | "mesh";
+type TabId = "graph" | "rag" | "chat" | "network";
 type ThemeId = "midnight" | "nord" | "mocha" | "daylight";
 
 interface UserProfile {
@@ -129,7 +126,7 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [unreadRag, setUnreadRag] = useState(0);
-  const [unreadMesh, setUnreadMesh] = useState(0);
+  const [unreadChat, setUnreadChat] = useState(0);
 
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [filters, setFilters] = useState<KBFilterParams>({});
@@ -191,7 +188,7 @@ export default function App() {
   const activeSessionRef = useRef(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const [showSessions, setShowSessions] = useState(false);
-  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [pendingPinSessionId, setPendingPinSessionId] = useState("");
   const [unreadBySession, setUnreadBySession] = useState<Record<string, number>>({});
 
@@ -433,7 +430,7 @@ export default function App() {
           }
           const myNick = loadSavedProfile()?.nickname;
           if (cm.sender !== myNick) {
-            if (sid === activeSessionRef.current && tabRef.current !== "mesh") setUnreadMesh((c) => c + 1);
+            if (sid === activeSessionRef.current && tabRef.current !== "chat") setUnreadChat((c) => c + 1);
             notify(`Новое сообщение (${cm.sender})`, cm.text);
           }
         } else if (msg.type === "file_added") {
@@ -556,7 +553,7 @@ export default function App() {
   const handleTabSwitch = (next: TabId) => {
     setTab(next);
     if (next === "rag") setUnreadRag(0);
-    if (next === "mesh") setUnreadMesh(0);
+    if (next === "chat") setUnreadChat(0);
   };
 
   const handleSwitchModel = async (peerId: string, model: string, prof: string) => {
@@ -585,196 +582,295 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
+    <div className="app-viewport">
+      {/* macOS Translucent Left Sidebar (Desktop >= 1024px) */}
+      <aside className="app-sidebar">
+        <div className="sidebar-brand">
           <div className="brand-icon">
-            <Share2 size={18} />
+            <Share2 size={17} />
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div className="brand-title">MeshMind</div>
-            <div className="brand-sub desktop-only">
-              Локальная P2P-база знаний, граф связей и общий AI
-            </div>
+            <div className="brand-sub">P2P Knowledge & AI</div>
           </div>
         </div>
 
-        <div className="status-pills">
-          <button
-            className="btn sm session-pill-btn"
-            type="button"
-            onClick={() => setShowSessions(true)}
-            title="Переключить рабочую сессию или посмотреть участников онлайн"
-          >
-            {activeSessionHasPin ? <Lock size={13} color="var(--amber)" /> : <Layers size={13} color="var(--accent)" />}
+        <button
+          className="session-sidebar-btn"
+          type="button"
+          onClick={() => setShowSessions(true)}
+          title="Переключить рабочую сессию или участников онлайн"
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+            {activeSessionHasPin ? (
+              <Lock size={13} color="var(--amber)" />
+            ) : (
+              <Layers size={13} color="var(--accent)" />
+            )}
             <span className="session-pill-name">{activeSessionName}</span>
-            <span className="session-online-badge">{onlineCount}</span>
+          </span>
+          <span className="session-online-badge">{onlineCount}</span>
+        </button>
+
+        <nav className="sidebar-nav" aria-label="Навигация MeshMind">
+          <button
+            className={`sidebar-item ${tab === "graph" ? "active" : ""}`}
+            type="button"
+            onClick={() => handleTabSwitch("graph")}
+          >
+            <span className="sidebar-item-left">
+              <Share2 size={16} />
+              <span>Знания</span>
+            </span>
+            <span className="sidebar-count">{materials.length}</span>
           </button>
 
-          <label className="pill desktop-only" title="Ваш никнейм отображается в базе знаний, чате и при запросах к ИИ">
-            <User size={13} color="var(--accent)" />
-            <input
-              className="name-pill-input"
-              value={profile?.nickname || ""}
-              onChange={(e) => saveProfileNickname(e.target.value)}
-              placeholder="Никнейм"
-              aria-label="Ваш никнейм"
+          <button
+            className={`sidebar-item ${tab === "rag" ? "active" : ""}`}
+            type="button"
+            onClick={() => handleTabSwitch("rag")}
+          >
+            <span className="sidebar-item-left">
+              <Search size={16} />
+              <span>AI RAG</span>
+            </span>
+            {unreadRag > 0 && <span className="unread-badge">{unreadRag}</span>}
+          </button>
+
+          <button
+            className={`sidebar-item ${tab === "chat" ? "active" : ""}`}
+            type="button"
+            onClick={() => handleTabSwitch("chat")}
+          >
+            <span className="sidebar-item-left">
+              <MessageSquare size={16} />
+              <span>Чат и Файлы</span>
+            </span>
+            {unreadChat > 0 && <span className="unread-badge">{unreadChat}</span>}
+          </button>
+
+          <button
+            className={`sidebar-item ${tab === "network" ? "active" : ""}`}
+            type="button"
+            onClick={() => handleTabSwitch("network")}
+          >
+            <span className="sidebar-item-left">
+              <Network size={16} />
+              <span>Сеть</span>
+            </span>
+            <span className="sidebar-count">{peers.length + 1}</span>
+          </button>
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="sidebar-status-line">
+            <span
+              className={`pulse-dot ${modelStatus.busy ? "busy" : ""}`}
+              style={{
+                color: modelStatus.busy
+                  ? "var(--amber)"
+                  : models.length > 0
+                    ? "var(--green)"
+                    : "var(--muted)"
+              }}
             />
-          </label>
-
-          <span className="pill desktop-only">
-            <Shield size={13} color="var(--green)" />
-            {status?.node.fingerprint || "..."}
-          </span>
-
-          <span className={`pill desktop-only ${modelStatus.busy ? "amber" : models.length > 0 ? "green" : ""}`}>
-            <span className={`pulse-dot ${modelStatus.busy ? "busy" : ""}`} />
-            <Cpu size={13} />
-            {modelStatus.busy
-              ? `Занята: ${modelStatus.activeUser}`
-              : models.length > 0
-                ? `Ollama: ${models.length} мод.`
-                : "Ollama: Fallback"}
-          </span>
-
-          <label className="pill desktop-only" style={{ gap: 4, padding: "2px 8px" }}>
-            <Palette size={13} color="var(--accent)" />
-            <select
-              className="theme-select"
-              value={theme}
-              onChange={(e) => setTheme(e.target.value as ThemeId)}
-              aria-label="Выбор темы"
-            >
-              {THEMES.map((t) => (
-                <option key={t.id} value={t.id} style={{ color: "#0f172a" }}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-          </label>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {modelStatus.busy
+                ? `AI: ${modelStatus.activeUser}`
+                : models.length > 0
+                  ? `Ollama (${models.length} мод.)`
+                  : "Ollama: Fallback"}
+            </span>
+          </div>
 
           <button
-            className="btn sm desktop-only"
+            className="btn primary sm"
+            style={{ width: "100%" }}
             type="button"
-            onClick={toggleSoundNotifications}
-            title="Звук и системные уведомления"
+            onClick={() => setShowWizard(true)}
           >
-            {soundEnabled ? <Bell size={14} color="var(--green)" /> : <BellOff size={14} />}
-          </button>
-
-          <button className="btn sm desktop-only" type="button" onClick={() => setShowBackup(true)}>
-            <Archive size={14} />
-            Бэкап
-          </button>
-
-          <button className="btn sm desktop-only" type="button" onClick={() => setShowGuide(true)}>
-            <BookOpen size={14} />
-            Инструкции
-          </button>
-
-          <button className="btn primary sm" type="button" onClick={() => setShowWizard(true)} title="Подключить друга">
             <UserPlus size={14} />
-            <span className="btn-label-desktop">Подключить друга</span>
+            Подключить друга
+          </button>
+
+          <div className="sidebar-user-row">
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+              <User size={14} color="var(--accent)" />
+              <span style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {effectiveName}
+              </span>
+            </div>
+            <button
+              className="btn sm"
+              type="button"
+              onClick={() => setShowSettings(true)}
+              aria-label="Настройки"
+              title="Настройки, темы, бэкап и гайды"
+            >
+              <Settings size={14} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="app-body">
+        {/* Compact Frosted Header (< 1024px) */}
+        <header className="mobile-header">
+          <div className="brand" style={{ gap: 8 }}>
+            <div className="brand-icon" style={{ width: 30, height: 30, borderRadius: 8 }}>
+              <Share2 size={15} />
+            </div>
+            <span style={{ fontSize: 15, fontWeight: 700, letterSpacing: "-0.02em" }}>MeshMind</span>
+          </div>
+
+          <div className="row-gap" style={{ minWidth: 0 }}>
+            <button
+              className="btn sm session-pill-btn"
+              type="button"
+              onClick={() => setShowSessions(true)}
+              title="Рабочие сессии"
+            >
+              {activeSessionHasPin ? (
+                <Lock size={12} color="var(--amber)" />
+              ) : (
+                <Layers size={12} color="var(--accent)" />
+              )}
+              <span className="session-pill-name">{activeSessionName}</span>
+              <span className="session-online-badge">{onlineCount}</span>
+            </button>
+
+            <button
+              className="btn primary sm"
+              type="button"
+              onClick={() => setShowWizard(true)}
+              aria-label="Подключить друга"
+              title="Подключить друга"
+            >
+              <UserPlus size={14} />
+            </button>
+
+            <button
+              className="btn sm"
+              type="button"
+              onClick={() => setShowSettings(true)}
+              aria-label="Меню и настройки"
+              title="Настройки"
+            >
+              <SlidersHorizontal size={14} />
+            </button>
+          </div>
+        </header>
+
+        {/* Full-Height Active Stage */}
+        <main className="app-main">
+          {tab === "graph" && (
+            <KnowledgeGraph
+              graph={graph}
+              materials={materials}
+              taxonomy={taxonomy}
+              filters={filters}
+              theme={theme}
+              userId={effectiveUserId}
+              userName={effectiveName}
+              onFiltersChange={setFilters}
+              onReloadKB={() => loadKB(filters)}
+              onAskAboutFile={(fileName) => {
+                setRagPrompt(`Объясни ключевые идеи и структуру файла ${fileName}`);
+                handleTabSwitch("rag");
+              }}
+              onNotify={notify}
+            />
+          )}
+
+          {tab === "rag" && (
+            <RagChat
+              models={models}
+              peers={peers}
+              modelStatus={modelStatus}
+              modelRuntime={modelRuntime}
+              aiHistory={aiHistory}
+              userName={effectiveName}
+              userId={effectiveUserId}
+              activeSessionId={activeSessionId}
+              activeSessionName={activeSessionName}
+              initialPrompt={ragPrompt}
+              onSwitchModel={handleSwitchModel}
+              onUnloadModels={handleUnloadModels}
+            />
+          )}
+
+          {tab === "chat" && status && (
+            <RoomChatVault
+              selfNode={status.node}
+              files={files}
+              chatLog={chatLog}
+              userName={effectiveName}
+              activeSessionName={activeSessionName}
+              onlineCount={onlineCount}
+              onSendChat={sendWsChat}
+              onOpenSessions={() => setShowSessions(true)}
+              onRefresh={loadAll}
+            />
+          )}
+
+          {tab === "network" && status && (
+            <NetworkPanel
+              selfNode={status.node}
+              lanUrl={status.lanUrl}
+              peers={peers}
+              modelStatus={modelStatus}
+              tunnel={tunnel}
+              connectInfo={connectInfo}
+              userName={effectiveName}
+              onRefresh={loadAll}
+              onOpenGuide={() => setShowGuide(true)}
+              onOpenWizard={() => setShowWizard(true)}
+            />
+          )}
+        </main>
+
+        {/* Frosted iOS Bottom Tab Bar (< 1024px) */}
+        <nav className="mobile-tabbar" aria-label="Разделы MeshMind">
+          <button
+            type="button"
+            className={`mobile-tab-item ${tab === "graph" ? "active" : ""}`}
+            onClick={() => handleTabSwitch("graph")}
+          >
+            <Share2 size={18} />
+            <span>Знания</span>
           </button>
 
           <button
-            className="btn sm mobile-only"
             type="button"
-            onClick={() => setShowMobileMenu(true)}
-            aria-label="Меню и настройки"
-            title="Меню и настройки"
+            className={`mobile-tab-item ${tab === "rag" ? "active" : ""}`}
+            onClick={() => handleTabSwitch("rag")}
           >
-            <SlidersHorizontal size={15} />
+            <Search size={18} />
+            <span>AI RAG</span>
+            {unreadRag > 0 && <span className="tabbar-dot">{unreadRag}</span>}
           </button>
-        </div>
-      </header>
 
-      <nav className="tabs-nav" aria-label="Разделы MeshMind">
-        <button
-          className={`tab-btn ${tab === "graph" ? "active" : ""}`}
-          type="button"
-          onClick={() => handleTabSwitch("graph")}
-        >
-          <Share2 size={14} />
-          <span className="tab-label-full">База знаний и Граф ({materials.length})</span>
-          <span className="tab-label-short">Граф ({materials.length})</span>
-        </button>
-        <button
-          className={`tab-btn ${tab === "rag" ? "active" : ""}`}
-          type="button"
-          onClick={() => handleTabSwitch("rag")}
-        >
-          <Search size={14} />
-          <span className="tab-label-full">Поиск и AI RAG</span>
-          <span className="tab-label-short">AI RAG</span>
-          {unreadRag > 0 && <span className="unread-badge">{unreadRag}</span>}
-        </button>
-        <button
-          className={`tab-btn ${tab === "mesh" ? "active" : ""}`}
-          type="button"
-          onClick={() => handleTabSwitch("mesh")}
-        >
-          <Network size={14} />
-          <span className="tab-label-full">Сеть (LAN / WAN), Чат и Файлы ({peers.length + 1})</span>
-          <span className="tab-label-short">Сеть ({peers.length + 1})</span>
-          {unreadMesh > 0 && <span className="unread-badge">{unreadMesh}</span>}
-        </button>
-      </nav>
+          <button
+            type="button"
+            className={`mobile-tab-item ${tab === "chat" ? "active" : ""}`}
+            onClick={() => handleTabSwitch("chat")}
+          >
+            <MessageSquare size={18} />
+            <span>Чат</span>
+            {unreadChat > 0 && <span className="tabbar-dot">{unreadChat}</span>}
+          </button>
 
-      {tab === "graph" && (
-        <KnowledgeGraph
-          graph={graph}
-          materials={materials}
-          taxonomy={taxonomy}
-          filters={filters}
-          theme={theme}
-          userId={effectiveUserId}
-          userName={effectiveName}
-          onFiltersChange={setFilters}
-          onReloadKB={() => loadKB(filters)}
-          onAskAboutFile={(fileName) => {
-            setRagPrompt(`Объясни ключевые идеи и структуру файла ${fileName}`);
-            handleTabSwitch("rag");
-          }}
-          onNotify={notify}
-        />
-      )}
-
-      {tab === "rag" && (
-        <RagChat
-          models={models}
-          peers={peers}
-          modelStatus={modelStatus}
-          modelRuntime={modelRuntime}
-          aiHistory={aiHistory}
-          userName={effectiveName}
-          userId={effectiveUserId}
-          activeSessionId={activeSessionId}
-          activeSessionName={activeSessionName}
-          initialPrompt={ragPrompt}
-          onSwitchModel={handleSwitchModel}
-          onUnloadModels={handleUnloadModels}
-        />
-      )}
-
-      {tab === "mesh" && status && (
-        <MeshPeers
-          selfNode={status.node}
-          lanUrl={status.lanUrl}
-          peers={peers}
-          files={files}
-          chatLog={chatLog}
-          modelStatus={modelStatus}
-          tunnel={tunnel}
-          connectInfo={connectInfo}
-          userName={effectiveName}
-          activeSessionName={activeSessionName}
-          onSendChat={sendWsChat}
-          onRefresh={loadAll}
-          onOpenGuide={() => setShowGuide(true)}
-          onOpenWizard={() => setShowWizard(true)}
-        />
-      )}
+          <button
+            type="button"
+            className={`mobile-tab-item ${tab === "network" ? "active" : ""}`}
+            onClick={() => handleTabSwitch("network")}
+          >
+            <Network size={18} />
+            <span>Сеть</span>
+          </button>
+        </nav>
+      </div>
 
       {!profile && (
         <OnboardingModal
@@ -843,8 +939,8 @@ export default function App() {
         />
       )}
 
-      {showMobileMenu && (
-        <MobileSettingsSheet
+      {showSettings && (
+        <SettingsModal
           nickname={profile?.nickname || ""}
           fingerprint={status?.node.fingerprint || ""}
           modelStatus={modelStatus}
@@ -861,7 +957,7 @@ export default function App() {
           onOpenWizard={() => setShowWizard(true)}
           onOpenBackup={() => setShowBackup(true)}
           onOpenGuide={() => setShowGuide(true)}
-          onClose={() => setShowMobileMenu(false)}
+          onClose={() => setShowSettings(false)}
         />
       )}
 

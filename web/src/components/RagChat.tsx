@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from "react";
-import { Cpu, Flame, Lock, Search, Send, Square, User, Zap } from "lucide-react";
+import {
+  Cpu,
+  Flame,
+  Lock,
+  Search,
+  Send,
+  SlidersHorizontal,
+  Square,
+  User,
+  Zap
+} from "lucide-react";
 import {
   AITurn,
   ModelRuntime,
@@ -85,6 +95,12 @@ export const RagChat: React.FC<Props> = ({
   const [myActiveReqId, setMyActiveReqId] = useState("");
   const [elapsedSec, setElapsedSec] = useState(0);
 
+  const [mobileView, setMobileView] = useState<"chat" | "search">("chat");
+  const [searchPaneOpen, setSearchPaneOpen] = useState(true);
+  const [modelDrawerOpen, setModelDrawerOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : false
+  );
+
   useEffect(() => {
     if (modelRuntime.activePeerId) {
       setTargetPeer(modelRuntime.activePeerId);
@@ -99,6 +115,7 @@ export const RagChat: React.FC<Props> = ({
   useEffect(() => {
     if (initialPrompt) {
       setQuestion(initialPrompt);
+      setMobileView("chat");
     }
   }, [initialPrompt]);
 
@@ -138,8 +155,7 @@ export const RagChat: React.FC<Props> = ({
     return () => clearInterval(id);
   }, [activeStatus.busy, activeStatus.startedAt]);
 
-  const availableModels =
-    targetPeer === "local" ? models : selectedPeerObj?.models || [];
+  const availableModels = targetPeer === "local" ? models : selectedPeerObj?.models || [];
   const metaMap = new Map((modelRuntime.availableModels || []).map((m) => [m.name, m]));
   const activeProfile = modelRuntime.profile || "balanced";
 
@@ -188,55 +204,69 @@ export const RagChat: React.FC<Props> = ({
   };
 
   const canCancel = sending || activeStatus.busy;
+  const activeModelDisplay = selectedModel || availableModels[0] || "Fallback";
 
   return (
-    <div className="rag-layout">
-      {/* Left: Hybrid Search with Keyword Highlighting */}
-      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
-            <Search size={16} color="var(--accent)" />
-            Гибридный поиск (BM25 + Vector RRF)
-          </h3>
-          <span className="tag">{hits.length} совпад.</span>
+    <div className="stage-root">
+      {/* Compact Header */}
+      <div className="stage-header">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <Cpu size={16} color="var(--accent)" />
+          <strong style={{ fontSize: 14.5, whiteSpace: "nowrap" }}>AI RAG</strong>
+          <span className="tag desktop-only">{activeSessionName || "Общая сессия"}</span>
         </div>
 
-        <input
-          className="input"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Поиск по смыслу, терминам и коду..."
-        />
+        <div className="seg-inline mobile-only-flex" role="group" aria-label="Режим AI и поиска">
+          <button
+            type="button"
+            className={`seg-inline-btn ${mobileView === "chat" ? "active" : ""}`}
+            onClick={() => setMobileView("chat")}
+          >
+            Чат ИИ
+          </button>
+          <button
+            type="button"
+            className={`seg-inline-btn ${mobileView === "search" ? "active" : ""}`}
+            onClick={() => setMobileView("search")}
+          >
+            Поиск ({hits.length})
+          </button>
+        </div>
 
-        <div className="search-results">
-          {hits.map((hit) => (
-            <div className="hit-card" key={hit.chunk.id}>
-              <div className="hit-head">
-                <span style={{ color: "var(--accent)" }}>
-                  {renderHighlightedText(hit.chunk.relPath, query)} : {hit.chunk.startLine}–{hit.chunk.endLine}
-                </span>
-                <span className="mono">
-                  RRF {hit.score.toFixed(3)} · BM25 {hit.bm25Score.toFixed(1)} · Vec {hit.vectorScore.toFixed(2)}
-                </span>
-              </div>
-              <div className="hit-snippet">{renderHighlightedText(hit.chunk.text, query)}</div>
-            </div>
-          ))}
-          {hits.length === 0 && (
-            <div style={{ color: "var(--muted)", fontSize: 13 }}>Введите запрос для поиска по чанкам.</div>
-          )}
+        <div className="row-gap">
+          <button
+            type="button"
+            className="btn sm"
+            style={
+              modelDrawerOpen
+                ? { borderColor: "var(--accent)", background: "var(--accent-soft)" }
+                : undefined
+            }
+            onClick={() => setModelDrawerOpen((v) => !v)}
+            aria-expanded={modelDrawerOpen}
+            title="Настройки модели и VRAM"
+          >
+            <SlidersHorizontal size={13} />
+            <span className="model-chip-label">{activeModelDisplay}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn sm desktop-only"
+            style={searchPaneOpen ? { borderColor: "var(--accent)" } : undefined}
+            onClick={() => setSearchPaneOpen((v) => !v)}
+            title="Показать / скрыть панель гибридного поиска"
+          >
+            <Search size={13} />
+            <span>Поиск ({hits.length})</span>
+          </button>
         </div>
       </div>
 
-      {/* Right: Shared AI RAG Chat (Seamless Switcher + Resource Profiles + Who Asked + Cancel) */}
-      <div className="card chat-box">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <Cpu size={16} color="var(--accent-2)" />
-            Общий AI RAG Чат
-            <span className="tag">{activeSessionName || "Общая сессия"}</span>
-          </h3>
-          <div className="row-gap wrap">
+      {/* Collapsible Compact Model & VRAM Bar */}
+      {modelDrawerOpen && (
+        <div className="filter-drawer">
+          <div className="rag-controls-row">
             <select
               className="select ai-select"
               value={targetPeer}
@@ -258,6 +288,7 @@ export const RagChat: React.FC<Props> = ({
                 </option>
               ))}
             </select>
+
             <select
               className="select ai-select"
               value={selectedModel || availableModels[0] || ""}
@@ -269,7 +300,7 @@ export const RagChat: React.FC<Props> = ({
                   const meta = metaMap.get(m);
                   const suffix =
                     meta && meta.sizeGb > 0
-                      ? ` (${meta.sizeGb.toFixed(1)} ГБ${meta.loaded ? " · В VRAM" : ""})`
+                      ? ` (${meta.sizeGb.toFixed(1)} ГБ${meta.loaded ? " · VRAM" : ""})`
                       : "";
                   return (
                     <option key={m} value={m}>
@@ -282,145 +313,191 @@ export const RagChat: React.FC<Props> = ({
                 <option value="">Fallback (без Ollama)</option>
               )}
             </select>
-          </div>
-        </div>
 
-        {/* Resource Optimization Controls & Live VRAM */}
-        <div className="vram-bar">
-          <div className="profile-group" role="group" aria-label="Профиль ресурсов">
-            {[
-              { id: "eco", label: "Эконом 2K", hint: "2048 ctx · 2m · автовыгрузка" },
-              { id: "balanced", label: "Баланс 4K", hint: "4096 ctx · 5m · автовыгрузка" },
-              { id: "max", label: "Макс 8K", hint: "8192 ctx · 15m · резидентная" }
-            ].map((p) => (
+            <div className="profile-group" role="group" aria-label="Профиль ресурсов">
+              {[
+                { id: "eco", label: "Эконом 2K", hint: "2048 ctx · 2m · автовыгрузка" },
+                { id: "balanced", label: "Баланс 4K", hint: "4096 ctx · 5m · автовыгрузка" },
+                { id: "max", label: "Макс 8K", hint: "8192 ctx · 15m · резидентная" }
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`profile-btn ${activeProfile === p.id ? "active" : ""}`}
+                  title={p.hint}
+                  onClick={() =>
+                    triggerGlobalSwitch(
+                      targetPeer,
+                      selectedModel || availableModels[0] || "",
+                      p.id
+                    )
+                  }
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="row-gap" style={{ marginLeft: "auto" }}>
+              <span className="pill" style={{ padding: "4px 9px", fontSize: 11.5 }}>
+                <Flame size={12} color="var(--amber)" />
+                {(modelRuntime.totalVramBytes / 1e9).toFixed(1)} ГБ
+              </span>
               <button
-                key={p.id}
+                className="btn sm"
                 type="button"
-                className={`profile-btn ${activeProfile === p.id ? "active" : ""}`}
-                title={p.hint}
-                onClick={() =>
-                  triggerGlobalSwitch(
-                    targetPeer,
-                    selectedModel || availableModels[0] || "",
-                    p.id
-                  )
-                }
+                onClick={handleUnload}
+                disabled={unloading}
+                title="Выгрузить все модели из VRAM"
               >
-                {p.label}
+                <Zap size={12} />
+                {unloading ? "..." : "Освободить VRAM"}
               </button>
+            </div>
+          </div>
+
+          {modelRuntime.switching && (
+            <div className="switch-banner">
+              <span className="pulse-dot busy" style={{ color: "var(--accent)" }} />
+              <span>{modelRuntime.switchMessage || "Сквозное переключение модели..."}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Full-Height Split Stage */}
+      <div className="split-stage rag-split-stage">
+        {/* Main AI Chat Pane */}
+        <section className={`pane-col rag-chat-pane ${mobileView === "search" ? "hide-mobile" : ""}`}>
+          <div className={`rag-status-strip ${activeStatus.busy ? "busy" : ""}`}>
+            <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+              <span
+                className={`pulse-dot ${activeStatus.busy ? "busy" : ""}`}
+                style={{ color: activeStatus.busy ? "var(--amber)" : "var(--green)" }}
+              />
+              {activeStatus.busy ? (
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <strong>{activeStatus.model || "LLM"}</strong> · запросил{" "}
+                  <strong>{activeStatus.activeUser}</strong> ({elapsedSec}с)
+                </span>
+              ) : (
+                <span style={{ color: "var(--muted)" }}>
+                  Модель свободна · контекст сессии общий для команды
+                </span>
+              )}
+            </div>
+
+            <div className="row-gap">
+              {activeStatus.queueLength > 0 && (
+                <span className="pill amber" style={{ padding: "2px 8px", fontSize: 11 }}>
+                  Очередь: {activeStatus.queueLength}
+                </span>
+              )}
+              {canCancel && (
+                <button className="btn sm danger" type="button" onClick={handleCancel}>
+                  <Square size={11} />
+                  Отменить
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="chat-stream">
+            {aiHistory.length === 0 && (
+              <div className="msg assistant">
+                История AI в сессии «{activeSessionName}» пока пуста. Задайте вопрос по базе знаний — вся команда увидит запрос и потоковый ответ.
+              </div>
+            )}
+
+            {aiHistory.map((turn) => (
+              <React.Fragment key={turn.id}>
+                <div className="msg user">
+                  <div className="msg-author">
+                    <User size={12} />
+                    {turn.askedBy}
+                  </div>
+                  <div>{turn.question}</div>
+                </div>
+
+                <div className="msg assistant">
+                  <div>{turn.answer || (turn.streaming ? "Генерация ответа..." : "")}</div>
+                  <div className="msg-meta">
+                    {turn.encrypted && (
+                      <Lock size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    )}
+                    {turn.provider}
+                    {turn.model ? ` · ${turn.model}` : ""}
+                    {turn.cancelled ? " · Отменён" : ""}
+                    {turn.citations && turn.citations.length > 0
+                      ? ` · Источники: ${turn.citations.map((c) => `${c.docName}:${c.startLine}`).join(", ")}`
+                      : ""}
+                  </div>
+                </div>
+              </React.Fragment>
             ))}
           </div>
 
-          <div className="row-gap">
-            <span className="pill" style={{ padding: "3px 9px", fontSize: 11.5 }}>
-              <Flame size={12} color="var(--amber)" />
-              VRAM: {(modelRuntime.totalVramBytes / 1e9).toFixed(1)} ГБ
-              {modelRuntime.loadedModels?.length > 0
-                ? ` (${modelRuntime.loadedModels.map((m) => m.name).join(", ")})`
-                : " (пусто)"}
-            </span>
-            <button
-              className="btn btn-xs"
-              type="button"
-              onClick={handleUnload}
-              disabled={unloading}
-              title="Выгрузить все модели из видеопамяти"
-            >
-              <Zap size={12} />
-              {unloading ? "Выгрузка..." : "Освободить VRAM"}
-            </button>
-          </div>
-        </div>
-
-        {modelRuntime.switching && (
-          <div className="switch-banner">
-            <span className="pulse-dot busy" style={{ color: "var(--accent)" }} />
-            <span>{modelRuntime.switchMessage || "Сквозное переключение модели..."}</span>
-          </div>
-        )}
-
-        <div className={`model-banner ${activeStatus.busy ? "busy" : "idle"}`}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span
-              className={`pulse-dot ${activeStatus.busy ? "busy" : ""}`}
-              style={{ color: activeStatus.busy ? "var(--amber)" : "var(--green)" }}
+          <form className="composer-bar" onSubmit={handleAsk}>
+            <input
+              className="input"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              placeholder="Спросите AI по документам сессии..."
             />
-            {activeStatus.busy ? (
-              <span>
-                Модель <strong>{activeStatus.model || "LLM"}</strong> работает · запросил:{" "}
-                <strong>{activeStatus.activeUser}</strong> ({elapsedSec}с)
-              </span>
-            ) : (
-              <span>Модель свободна · история общая для всех участников</span>
-            )}
-          </div>
-
-          <div className="row-gap">
-            {activeStatus.queueLength > 0 && (
-              <span className="pill amber" style={{ padding: "2px 8px", fontSize: 11 }}>
-                Очередь: {activeStatus.queueLength} ({activeStatus.queueUsers?.join(", ")})
-              </span>
-            )}
             {canCancel && (
-              <button className="btn sm danger" type="button" onClick={handleCancel}>
-                <Square size={11} />
-                Отменить
+              <button className="btn danger" type="button" onClick={handleCancel}>
+                <Square size={13} />
+                <span className="btn-label-desktop">Отмена</span>
               </button>
             )}
-          </div>
-        </div>
-
-        <div className="chat-messages">
-          {aiHistory.length === 0 && (
-            <div className="msg assistant">
-              Общая история AI пока пуста. Задайте вопрос по базе знаний — все участники увидят ваш запрос, кто его задал, и потоковый ответ модели.
-            </div>
-          )}
-
-          {aiHistory.map((turn) => (
-            <React.Fragment key={turn.id}>
-              <div className="msg user">
-                <div className="msg-author">
-                  <User size={12} />
-                  Спросил: {turn.askedBy}
-                </div>
-                <div>{turn.question}</div>
-              </div>
-
-              <div className="msg assistant">
-                <div>{turn.answer || (turn.streaming ? "Генерация ответа..." : "")}</div>
-                <div className="msg-meta">
-                  {turn.encrypted && <Lock size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />}
-                  {turn.provider}
-                  {turn.model ? ` · ${turn.model}` : ""}
-                  {turn.cancelled ? " · Отменён" : ""}
-                  {turn.citations && turn.citations.length > 0
-                    ? ` · Источники: ${turn.citations.map((c) => `${c.docName}:${c.startLine}`).join(", ")}`
-                    : ""}
-                </div>
-              </div>
-            </React.Fragment>
-          ))}
-        </div>
-
-        <form className="row-gap" onSubmit={handleAsk}>
-          <input
-            className="input"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Спросите AI по локальным документам..."
-          />
-          {canCancel && (
-            <button className="btn danger" type="button" onClick={handleCancel}>
-              <Square size={13} />
-              Отмена
+            <button className="btn primary" type="submit" disabled={sending}>
+              <Send size={14} />
+              <span className="btn-label-desktop">Спросить</span>
             </button>
-          )}
-          <button className="btn primary" type="submit" disabled={sending}>
-            <Send size={14} />
-            Спросить
-          </button>
-        </form>
+          </form>
+        </section>
+
+        {/* Right Hybrid Search Pane (always visible on mobile Search tab; toggleable on desktop) */}
+        {(searchPaneOpen || mobileView === "search") && (
+          <aside className={`pane-col rag-search-pane ${mobileView === "chat" ? "hide-mobile" : ""}`}>
+            <div className="pane-subhead">
+              <span>Гибридный поиск (BM25 + Vector)</span>
+              <span className="tag">{hits.length} совпад.</span>
+            </div>
+
+            <div style={{ padding: "10px 12px 0" }}>
+              <input
+                className="input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Поиск по смыслу, терминам и коду..."
+              />
+            </div>
+
+            <div className="pane-scroll">
+              {hits.map((hit) => (
+                <div className="hit-card" key={hit.chunk.id}>
+                  <div className="hit-head">
+                    <span style={{ color: "var(--accent)" }}>
+                      {renderHighlightedText(hit.chunk.relPath, query)} : {hit.chunk.startLine}–
+                      {hit.chunk.endLine}
+                    </span>
+                    <span className="mono">
+                      RRF {hit.score.toFixed(3)} · BM25 {hit.bm25Score.toFixed(1)} · Vec{" "}
+                      {hit.vectorScore.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="hit-snippet">{renderHighlightedText(hit.chunk.text, query)}</div>
+                </div>
+              ))}
+              {hits.length === 0 && (
+                <div style={{ color: "var(--muted)", fontSize: 13 }}>
+                  Введите запрос для поиска по чанкам.
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );

@@ -38,7 +38,7 @@ interface Props {
   onClose: () => void;
 }
 
-export const MobileSettingsSheet: React.FC<Props> = ({
+export const SettingsModal: React.FC<Props> = ({
   nickname,
   fingerprint,
   modelStatus,
@@ -62,13 +62,13 @@ export const MobileSettingsSheet: React.FC<Props> = ({
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-handle" />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>Меню и настройки</h3>
+          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>Настройки и инструменты</h3>
           <button className="btn primary sm" type="button" onClick={onClose}>
             Готово
           </button>
         </div>
 
-        {/* Profile & Node Status */}
+        {/* Profile & Node Identity */}
         <div className="ios-sheet-group">
           <div className="ios-sheet-row">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--muted)" }}>
@@ -77,11 +77,11 @@ export const MobileSettingsSheet: React.FC<Props> = ({
             </span>
             <input
               className="input"
-              style={{ maxWidth: 180, padding: "6px 10px" }}
+              style={{ maxWidth: 190, padding: "6px 10px" }}
               value={nickname}
               onChange={(e) => onChangeNickname(e.target.value)}
               placeholder="Ваш никнейм"
-              aria-label="Ваш никнейм (мобильный)"
+              aria-label="Ваш никнейм"
             />
           </div>
           <div className="ios-sheet-row">
@@ -106,7 +106,7 @@ export const MobileSettingsSheet: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Theme & Sound */}
+        {/* Appearance & Notifications */}
         <div className="ios-sheet-group">
           <div className="ios-sheet-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
             <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--muted)" }}>Тема оформления</span>
@@ -135,7 +135,7 @@ export const MobileSettingsSheet: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Quick Actions */}
+        {/* Tools */}
         <div className="ios-sheet-group">
           <button
             type="button"
