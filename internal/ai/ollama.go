@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"meshmind/internal/crypto"
+	"meshmind/internal/indexer"
 	"meshmind/internal/search"
 	"meshmind/internal/store"
 )
@@ -144,12 +145,75 @@ func modelPriorityScore(name string, size int64) int64 {
 	return score
 }
 
-// ChatStream sends a streaming prompt to local Ollama tuned by the active ResourceProfile.
+// RAGRequest bundles all session, retrieval, and model inputs for grounded RAG generation.
+type RAGRequest struct {
+	RequestID     string
+	SenderName    string
+	LocalNodeName string
+	SessionName   string
+	Question      string
+	Model         string
+	Profile       ResourceProfile
+	PromptConfig  store.AIPromptConfig
+	AllDocs       []indexer.Document
+	Hits          []search.SearchHit
+	History       []store.AITurn
+	Identity      *crypto.Identity
+	RemoteBaseURL string
+	RemotePubKey  string
+	Tracker       *InferenceTracker
+	OnChunk       func(delta string)
+}
+
+type thinkStreamFilter struct {
+	inThink bool
+}
+
+func (f *thinkStreamFilter) feed(chunk string) string {
+	var out strings.Builder
+	s := chunk
+	for len(s) > 0 {
+		if f.inThink {
+			idx := strings.Index(strings.ToLower(s), "</think>")
+			if idx < 0 {
+				return out.String()
+			}
+			s = s[idx+len("</think>"):]
+			f.inThink = false
+			continue
+		}
+		idx := strings.Index(strings.ToLower(s), "<think>")
+		if idx < 0 {
+			out.WriteString(s)
+			break
+		}
+		out.WriteString(s[:idx])
+		s = s[idx+len("<think>"):]
+		f.inThink = true
+	}
+	return out.String()
+}
+
+// ChatStream sends a single system+user prompt to local Ollama tuned by ResourceProfile.
 func (o *OllamaClient) ChatStream(
 	ctx context.Context,
 	model string,
 	systemPrompt string,
 	userPrompt string,
+	prof ResourceProfile,
+	onChunk func(delta string),
+) (string, error) {
+	return o.ChatStreamMessages(ctx, model, []ChatMessage{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: userPrompt},
+	}, prof, onChunk)
+}
+
+// ChatStreamMessages sends a multi-turn conversation to local Ollama with deterministic RAG options.
+func (o *OllamaClient) ChatStreamMessages(
+	ctx context.Context,
+	model string,
+	messages []ChatMessage,
 	prof ResourceProfile,
 	onChunk func(delta string),
 ) (string, error) {
@@ -159,16 +223,16 @@ func (o *OllamaClient) ChatStream(
 	payload := map[string]any{
 		"model":      model,
 		"stream":     true,
+		"think":      false,
 		"keep_alive": prof.KeepAlive,
 		"options": map[string]any{
-			"num_ctx":     prof.NumCtx,
-			"num_batch":   prof.NumBatch,
-			"temperature": 0.2,
+			"num_ctx":        prof.NumCtx,
+			"num_batch":      prof.NumBatch,
+			"temperature":    0.15,
+			"top_p":          0.85,
+			"repeat_penalty": 1.08,
 		},
-		"messages": []map[string]string{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": userPrompt},
-		},
+		"messages": messages,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -195,6 +259,7 @@ func (o *OllamaClient) ChatStream(
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	var full strings.Builder
+	var filter thinkStreamFilter
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -211,12 +276,15 @@ func (o *OllamaClient) ChatStream(
 			continue
 		}
 		if chunk.Error != "" {
-			return full.String(), fmt.Errorf("ollama: %s", chunk.Error)
+			return CleanModelOutput(full.String()), fmt.Errorf("ollama: %s", chunk.Error)
 		}
 		if chunk.Message.Content != "" {
-			full.WriteString(chunk.Message.Content)
-			if onChunk != nil {
-				onChunk(chunk.Message.Content)
+			visible := filter.feed(chunk.Message.Content)
+			if visible != "" {
+				full.WriteString(visible)
+				if onChunk != nil {
+					onChunk(visible)
+				}
 			}
 		}
 		if chunk.Done {
@@ -224,60 +292,38 @@ func (o *OllamaClient) ChatStream(
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return full.String(), err
+		return CleanModelOutput(full.String()), err
 	}
-	return strings.TrimSpace(full.String()), nil
+	return CleanModelOutput(full.String()), nil
 }
 
-// AnswerWithRAG answers a question using hybrid search hits and either local streaming Ollama,
-// a remote LAN/WAN GPU peer (X25519 E2EE), or honest error/fallback.
-func (o *OllamaClient) AnswerWithRAG(
-	parentCtx context.Context,
-	requestID string,
-	senderName string,
-	localNodeName string,
-	question string,
-	model string,
-	prof ResourceProfile,
-	hits []search.SearchHit,
-	id *crypto.Identity,
-	remoteBaseURL string,
-	remotePubKey string,
-	tracker *InferenceTracker,
-	onChunk func(delta string),
-) AskResponse {
-	citations := make([]store.Citation, 0, len(hits))
-	var ctxBuilder strings.Builder
-	for i, h := range hits {
-		snippet := h.Chunk.Text
-		if len([]rune(snippet)) > 240 {
-			snippet = string([]rune(snippet)[:240]) + "..."
-		}
-		citations = append(citations, store.Citation{
-			DocID:     h.Chunk.DocID,
-			DocName:   h.Chunk.DocName,
-			RelPath:   h.Chunk.RelPath,
-			StartLine: h.Chunk.StartLine,
-			EndLine:   h.Chunk.EndLine,
-			Score:     h.Score,
-			Snippet:   snippet,
-		})
-		fmt.Fprintf(&ctxBuilder, "[%d] %s (строки %d–%d):\n%s\n\n",
-			i+1, h.Chunk.RelPath, h.Chunk.StartLine, h.Chunk.EndLine, h.Chunk.Text)
-	}
-
-	sysPrompt := "Ты локальный AI-ассистент базы знаний MeshMind. Отвечай чётко, технически грамотно и строго на основе переданных фрагментов документов. Ссылайся на источники в формате [1], [2]."
-	userPrompt := fmt.Sprintf("Контекст:\n%s\nВопрос пользователя: %s", ctxBuilder.String(), question)
+// AnswerWithRAG answers a question using hybrid search hits, session conversation history, and either
+// local streaming Ollama, a remote LAN/WAN GPU peer (X25519 E2EE), or honest error/fallback.
+func (o *OllamaClient) AnswerWithRAG(parentCtx context.Context, r RAGRequest) AskResponse {
+	messages, citations := BuildRAGMessages(RAGPromptInput{
+		SessionName:  r.SessionName,
+		Question:     r.Question,
+		Profile:      r.Profile,
+		PromptConfig: r.PromptConfig,
+		AllDocs:      r.AllDocs,
+		Hits:         r.Hits,
+		History:      r.History,
+	})
+	sysPrompt := messages[0].Content
+	userPrompt := messages[len(messages)-1].Content
 
 	// 1. Remote LAN/WAN GPU peer via E2EE
-	if remoteBaseURL != "" && id != nil && remotePubKey != "" {
-		ans, err := o.askRemotePeerE2EE(parentCtx, id, requestID, senderName, remoteBaseURL, remotePubKey, model, sysPrompt, userPrompt)
+	if r.RemoteBaseURL != "" && r.Identity != nil && r.RemotePubKey != "" {
+		ans, err := o.askRemotePeerE2EE(
+			parentCtx, r.Identity, r.RequestID, r.SenderName,
+			r.RemoteBaseURL, r.RemotePubKey, r.Model, sysPrompt, userPrompt, messages,
+		)
 		if errors.Is(err, context.Canceled) {
 			return AskResponse{
-				RequestID: requestID,
+				RequestID: r.RequestID,
 				Answer:    "Запрос отменён пользователем.",
 				Provider:  "Удалённый GPU Peer (E2EE X25519)",
-				Model:     model,
+				Model:     r.Model,
 				Encrypted: true,
 				Cancelled: true,
 				Citations: citations,
@@ -285,10 +331,10 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 		if err == nil && ans != "" {
 			return AskResponse{
-				RequestID: requestID,
-				Answer:    ans,
+				RequestID: r.RequestID,
+				Answer:    CleanModelOutput(ans),
 				Provider:  "Удалённый GPU Peer (E2EE X25519)",
-				Model:     model,
+				Model:     r.Model,
 				Encrypted: true,
 				Citations: citations,
 			}
@@ -296,25 +342,25 @@ func (o *OllamaClient) AnswerWithRAG(
 	}
 
 	// 2. Local Ollama (serialized, streaming, resource-profiled, cancellable)
-	if model != "" {
+	if r.Model != "" {
 		reqCtx := parentCtx
 		var release func()
-		if tracker != nil {
+		if r.Tracker != nil {
 			var err error
-			reqCtx, release, err = tracker.Acquire(parentCtx, requestID, senderName, localNodeName, model)
+			reqCtx, release, err = r.Tracker.Acquire(parentCtx, r.RequestID, r.SenderName, r.LocalNodeName, r.Model)
 			if err != nil {
 				return AskResponse{
-					RequestID: requestID,
+					RequestID: r.RequestID,
 					Answer:    "Запрос отменён пользователем до начала генерации.",
 					Provider:  "Локальная Ollama",
-					Model:     model,
+					Model:     r.Model,
 					Cancelled: true,
 					Citations: citations,
 				}
 			}
 		}
 
-		ans, err := o.ChatStream(reqCtx, model, sysPrompt, userPrompt, prof, onChunk)
+		ans, err := o.ChatStreamMessages(reqCtx, r.Model, messages, r.Profile, r.OnChunk)
 		wasCanceled := errors.Is(err, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled))
 		if release != nil {
 			release()
@@ -328,10 +374,10 @@ func (o *OllamaClient) AnswerWithRAG(
 				partial = "Запрос отменён пользователем."
 			}
 			return AskResponse{
-				RequestID: requestID,
+				RequestID: r.RequestID,
 				Answer:    partial,
 				Provider:  "Локальная Ollama",
-				Model:     model,
+				Model:     r.Model,
 				Cancelled: true,
 				Citations: citations,
 			}
@@ -339,24 +385,24 @@ func (o *OllamaClient) AnswerWithRAG(
 
 		if err == nil && ans != "" {
 			return AskResponse{
-				RequestID: requestID,
+				RequestID: r.RequestID,
 				Answer:    ans,
 				Provider:  "Локальная Ollama",
-				Model:     model,
+				Model:     r.Model,
 				Citations: citations,
 			}
 		}
 
 		if err != nil {
-			intro := fmt.Sprintf("Ошибка Ollama (%s): %v.\n\nНиже найдены релевантные фрагменты по базе знаний:\n\n", model, err)
-			return buildExtractiveFallback(requestID, model, "Локальная Ollama (Ошибка + Fallback)", intro, citations)
+			intro := fmt.Sprintf("Ошибка Ollama (%s): %v.\n\nНиже найдены релевантные фрагменты по базе знаний:\n\n", r.Model, err)
+			return buildExtractiveFallback(r.RequestID, r.Model, "Локальная Ollama (Ошибка + Fallback)", intro, citations)
 		}
 	}
 
 	// 3. Offline extractive fallback
 	if len(citations) == 0 {
 		return AskResponse{
-			RequestID: requestID,
+			RequestID: r.RequestID,
 			Answer:    "В локальной базе знаний пока нет подходящих фрагментов по этому запросу.",
 			Provider:  "Локальный Hybrid Search (Fallback)",
 			Model:     "BM25 + Vector",
@@ -365,7 +411,7 @@ func (o *OllamaClient) AnswerWithRAG(
 	}
 
 	return buildExtractiveFallback(
-		requestID,
+		r.RequestID,
 		"BM25 + Vector",
 		"Локальный Hybrid Search (Fallback)",
 		"Локальная модель не выбрана, показана точная экстрактивная выжимка по гибридному поиску (BM25 + Vector RRF):\n\n",
@@ -397,11 +443,12 @@ type ProxyEnvelope struct {
 }
 
 type ProxyPayload struct {
-	RequestID    string `json:"requestId"`
-	SenderName   string `json:"senderName"`
-	Model        string `json:"model"`
-	SystemPrompt string `json:"systemPrompt"`
-	UserPrompt   string `json:"userPrompt"`
+	RequestID    string        `json:"requestId"`
+	SenderName   string        `json:"senderName"`
+	Model        string        `json:"model"`
+	SystemPrompt string        `json:"systemPrompt"`
+	UserPrompt   string        `json:"userPrompt"`
+	Messages     []ChatMessage `json:"messages,omitempty"`
 }
 
 func (o *OllamaClient) askRemotePeerE2EE(
@@ -414,6 +461,7 @@ func (o *OllamaClient) askRemotePeerE2EE(
 	model string,
 	sysPrompt string,
 	userPrompt string,
+	messages []ChatMessage,
 ) (string, error) {
 	innerRaw, err := json.Marshal(ProxyPayload{
 		RequestID:    requestID,
@@ -421,6 +469,7 @@ func (o *OllamaClient) askRemotePeerE2EE(
 		Model:        model,
 		SystemPrompt: sysPrompt,
 		UserPrompt:   userPrompt,
+		Messages:     messages,
 	})
 	if err != nil {
 		return "", err

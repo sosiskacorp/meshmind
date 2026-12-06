@@ -2,6 +2,7 @@ meshmind.exe
 *.exe~
 dist/
 data/
+demo-vault/projects/
 web/node_modules/
 web/dist/
 .DS_Store

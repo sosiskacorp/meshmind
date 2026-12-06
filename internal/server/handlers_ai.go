@@ -56,6 +56,58 @@ func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.tracker.Status())
 }
 
+func (s *Server) handleAIInstructions(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := s.store.GetAIPromptConfig()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"preset":       cfg.Preset,
+			"customPrompt": cfg.CustomPrompt,
+			"presets":      ai.PromptPresets,
+		})
+	case http.MethodPut:
+		var req struct {
+			Preset       string `json:"preset"`
+			CustomPrompt string `json:"customPrompt"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		preset := strings.TrimSpace(req.Preset)
+		validPreset := false
+		for _, p := range ai.PromptPresets {
+			if p.ID == preset {
+				validPreset = true
+				break
+			}
+		}
+		if !validPreset {
+			preset = "strict_rag"
+		}
+		custom := strings.TrimSpace(req.CustomPrompt)
+		if len([]rune(custom)) > 1200 {
+			custom = string([]rune(custom)[:1200])
+		}
+		cfg := store.AIPromptConfig{
+			Preset:       preset,
+			CustomPrompt: custom,
+		}
+		if err := s.store.SetAIPromptConfig(cfg); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		payload := map[string]any{
+			"preset":       cfg.Preset,
+			"customPrompt": cfg.CustomPrompt,
+			"presets":      ai.PromptPresets,
+		}
+		s.BroadcastEvent("ai_instructions_updated", payload)
+		writeJSON(w, http.StatusOK, payload)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
 func (s *Server) handleAIHistory(w http.ResponseWriter, r *http.Request) {
 	sid := s.sessionIDFromQuery(r)
 	if !s.requireSessionAccess(w, r, sid) {
@@ -117,7 +169,19 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		model = activeModel
 	}
 
-	hits := s.search.Search(q, 4)
+	sessionHistory := s.store.AIHistoryForSession(sid)
+	maxChunks, _, _ := ai.ContextBudgetForProfile(prof)
+	searchQuery := ai.ExpandSearchQuery(q, sessionHistory)
+	hits := s.search.Search(searchQuery, maxChunks+2)
+	docs := s.indexer.Snapshot().Docs
+
+	sessionName := "Общая сессия"
+	for _, ws := range s.store.Snapshot().Sessions {
+		if ws.ID == sid && strings.TrimSpace(ws.Name) != "" {
+			sessionName = ws.Name
+			break
+		}
+	}
 
 	var remoteURL, remotePub string
 	if peerID != "" && peerID != "local" {
@@ -149,10 +213,23 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	s.BroadcastSessionEvent(sid, "ai_turn_started", initialTurn)
 
-	resp := s.ollama.AnswerWithRAG(
-		r.Context(), reqID, userName, s.discovery.Self().Name,
-		q, model, prof, hits, s.identity, remoteURL, remotePub, s.tracker,
-		func(delta string) {
+	resp := s.ollama.AnswerWithRAG(r.Context(), ai.RAGRequest{
+		RequestID:     reqID,
+		SenderName:    userName,
+		LocalNodeName: s.discovery.Self().Name,
+		SessionName:   sessionName,
+		Question:      q,
+		Model:         model,
+		Profile:       prof,
+		PromptConfig:  s.store.GetAIPromptConfig(),
+		AllDocs:       docs,
+		Hits:          hits,
+		History:       sessionHistory,
+		Identity:      s.identity,
+		RemoteBaseURL: remoteURL,
+		RemotePubKey:  remotePub,
+		Tracker:       s.tracker,
+		OnChunk: func(delta string) {
 			s.BroadcastSessionEvent(sid, "ai_stream", map[string]string{
 				"id":        turnID,
 				"sessionId": sid,
@@ -160,7 +237,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 				"delta":     delta,
 			})
 		},
-	)
+	})
 
 	finalTurn := store.AITurn{
 		ID:        turnID,
@@ -223,7 +300,12 @@ func (s *Server) handleAIProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request cancelled", http.StatusRequestTimeout)
 		return
 	}
-	ans, err := s.ollama.ChatStream(reqCtx, payload.Model, payload.SystemPrompt, payload.UserPrompt, s.resources.GetProfile(), nil)
+	var ans string
+	if len(payload.Messages) > 0 {
+		ans, err = s.ollama.ChatStreamMessages(reqCtx, payload.Model, payload.Messages, s.resources.GetProfile(), nil)
+	} else {
+		ans, err = s.ollama.ChatStream(reqCtx, payload.Model, payload.SystemPrompt, payload.UserPrompt, s.resources.GetProfile(), nil)
+	}
 	release()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)

@@ -116,6 +116,12 @@ type AITurn struct {
 	CreatedAt time.Time  `json:"createdAt"`
 }
 
+// AIPromptConfig stores team-wide RAG instruction preset and optional custom prompt.
+type AIPromptConfig struct {
+	Preset       string `json:"preset"`
+	CustomPrompt string `json:"customPrompt"`
+}
+
 // DBState is the full persistent state written atomically to meshmind_db.json.
 type DBState struct {
 	Version          int                     `json:"version"`
@@ -129,6 +135,7 @@ type DBState struct {
 	HiddenEdges      []string                `json:"hiddenEdges,omitempty"`
 	ChatLog          []ChatMessage           `json:"chatLog"`
 	AIHistory        []AITurn                `json:"aiHistory"`
+	AIPrompt         AIPromptConfig          `json:"aiPrompt,omitempty"`
 }
 
 // BackupDocument carries raw file contents when exporting/importing full DB backups.
@@ -277,7 +284,29 @@ func (s *Store) cloneLocked() DBState {
 		HiddenEdges:      hidden,
 		ChatLog:          chats,
 		AIHistory:        ais,
+		AIPrompt:         s.state.AIPrompt,
 	}
+}
+
+// GetAIPromptConfig returns the saved AI instruction preset & custom instructions.
+func (s *Store) GetAIPromptConfig() AIPromptConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cfg := s.state.AIPrompt
+	if strings.TrimSpace(cfg.Preset) == "" {
+		cfg.Preset = "strict_rag"
+	}
+	return cfg
+}
+
+// SetAIPromptConfig persists team-wide AI instruction settings atomically.
+func (s *Store) SetAIPromptConfig(cfg AIPromptConfig) error {
+	if strings.TrimSpace(cfg.Preset) == "" {
+		cfg.Preset = "strict_rag"
+	}
+	return s.Update(func(st *DBState) {
+		st.AIPrompt = cfg
+	})
 }
 
 func (s *Store) Update(fn func(st *DBState)) error {

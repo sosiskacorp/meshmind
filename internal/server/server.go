@@ -127,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ai/switch", s.handleAISwitch)
 	mux.HandleFunc("/api/ai/unload", s.handleAIUnload)
 	mux.HandleFunc("/api/ai/status", s.handleAIStatus)
+	mux.HandleFunc("/api/ai/instructions", s.handleAIInstructions)
 	mux.HandleFunc("/api/ai/history", s.handleAIHistory)
 	mux.HandleFunc("/api/ai/ask", s.handleAIAsk)
 	mux.HandleFunc("/api/ai/cancel", s.handleAICancel)

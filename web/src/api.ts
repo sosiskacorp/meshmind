@@ -520,6 +520,31 @@ export const switchAIModel = (
 
 export const unloadAIModels = (): Promise<ModelRuntime> => sendJSON("/api/ai/unload", "POST");
 
+export interface AIPromptPreset {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface AIPromptConfigResponse {
+  preset: string;
+  customPrompt: string;
+  presets: AIPromptPreset[];
+}
+
+export const getAIInstructions = (): Promise<AIPromptConfigResponse> =>
+  requestOrFallback("/api/ai/instructions", {
+    preset: "strict_rag",
+    customPrompt: "",
+    presets: []
+  });
+
+export const updateAIInstructions = (
+  preset: string,
+  customPrompt: string
+): Promise<AIPromptConfigResponse> =>
+  sendJSON("/api/ai/instructions", "PUT", { preset, customPrompt });
+
 export async function stopTunnel(): Promise<TunnelStatus> {
   const r = await fetch("/api/tunnel/stop", { method: "POST" });
   return r.json();

@@ -223,7 +223,10 @@ export default function App() {
     [soundEnabled]
   );
 
+  const kbReqSeqRef = useRef(0);
+
   const loadKB = useCallback(async (activeFilters?: KBFilterParams) => {
+    const seq = ++kbReqSeqRef.current;
     const f = activeFilters ?? filtersRef.current;
     try {
       const [gr, mats, tax] = await Promise.all([
@@ -231,6 +234,7 @@ export default function App() {
         getMaterials(f),
         getTaxonomy()
       ]);
+      if (seq !== kbReqSeqRef.current) return;
       setGraph(gr);
       setMaterials(mats);
       setTaxonomy(tax);
@@ -799,6 +803,7 @@ export default function App() {
               initialPrompt={ragPrompt}
               onSwitchModel={handleSwitchModel}
               onUnloadModels={handleUnloadModels}
+              onNotify={notify}
             />
           )}
 

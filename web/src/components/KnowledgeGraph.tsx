@@ -607,9 +607,10 @@ export const KnowledgeGraph: React.FC<Props> = ({
           userId={userId}
           userName={userName}
           onImported={(res, focusGraph) => {
-            onReloadKB();
             if (focusGraph) {
               onFiltersChange({ topicId: res.topicId });
+            } else {
+              onReloadKB();
             }
           }}
           onNotify={onNotify}

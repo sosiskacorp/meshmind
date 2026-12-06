@@ -1,16 +1,19 @@
 import React, { useEffect, useState } from "react";
 import {
+  BookOpen,
   Cpu,
   Flame,
   Lock,
   Search,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   User,
   Zap
 } from "lucide-react";
 import {
+  AIPromptPreset,
   AITurn,
   ModelRuntime,
   ModelStatus,
@@ -18,7 +21,9 @@ import {
   SearchHit,
   askRAG,
   cancelAIRequest,
-  searchHybrid
+  getAIInstructions,
+  searchHybrid,
+  updateAIInstructions
 } from "../api";
 
 interface Props {
@@ -34,6 +39,7 @@ interface Props {
   initialPrompt?: string;
   onSwitchModel: (peerId: string, model: string, profile: string) => Promise<void>;
   onUnloadModels: () => Promise<void>;
+  onNotify?: (title: string, body: string) => void;
 }
 
 function escapeRegex(s: string): string {
@@ -83,7 +89,8 @@ export const RagChat: React.FC<Props> = ({
   activeSessionName,
   initialPrompt,
   onSwitchModel,
-  onUnloadModels
+  onUnloadModels,
+  onNotify
 }) => {
   const [query, setQuery] = useState("X25519 шифрование");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -100,6 +107,21 @@ export const RagChat: React.FC<Props> = ({
   const [modelDrawerOpen, setModelDrawerOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : false
   );
+  const [promptModalOpen, setPromptModalOpen] = useState(false);
+  const [presets, setPresets] = useState<AIPromptPreset[]>([]);
+  const [promptPreset, setPromptPreset] = useState("strict_rag");
+  const [customPrompt, setCustomPrompt] = useState("");
+  const [savingPrompt, setSavingPrompt] = useState(false);
+
+  useEffect(() => {
+    getAIInstructions()
+      .then((cfg) => {
+        setPromptPreset(cfg.preset || "strict_rag");
+        setCustomPrompt(cfg.customPrompt || "");
+        if (cfg.presets) setPresets(cfg.presets);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (modelRuntime.activePeerId) {
@@ -201,6 +223,20 @@ export const RagChat: React.FC<Props> = ({
   const handleCancel = async () => {
     const reqToCancel = myActiveReqId || activeStatus.requestId || "";
     await cancelAIRequest(reqToCancel);
+  };
+
+  const handleSaveInstructions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPrompt(true);
+    try {
+      const updated = await updateAIInstructions(promptPreset, customPrompt);
+      setPromptPreset(updated.preset);
+      setCustomPrompt(updated.customPrompt);
+      setPromptModalOpen(false);
+      onNotify?.("Инструкции AI обновлены", `Активен режим «${presets.find((p) => p.id === updated.preset)?.label || updated.preset}»`);
+    } finally {
+      setSavingPrompt(false);
+    }
   };
 
   const canCancel = sending || activeStatus.busy;
@@ -353,6 +389,15 @@ export const RagChat: React.FC<Props> = ({
                 <Zap size={12} />
                 {unloading ? "..." : "Освободить VRAM"}
               </button>
+              <button
+                className="btn sm"
+                type="button"
+                onClick={() => setPromptModalOpen(true)}
+                title="Настроить режим работы и системные инструкции AI"
+              >
+                <BookOpen size={12} />
+                Инструкции AI
+              </button>
             </div>
           </div>
 
@@ -499,6 +544,78 @@ export const RagChat: React.FC<Props> = ({
           </aside>
         )}
       </div>
+
+      {promptModalOpen && (
+        <div className="modal-backdrop" onClick={() => setPromptModalOpen(false)}>
+          <form
+            className="modal-card"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveInstructions}
+          >
+            <div className="sheet-handle" />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+                <BookOpen size={17} color="var(--accent)" />
+                Инструкции для AI
+              </h3>
+              <button className="btn sm" type="button" onClick={() => setPromptModalOpen(false)}>
+                Закрыть
+              </button>
+            </div>
+
+            <div className="pill green" style={{ justifyContent: "flex-start", borderRadius: 12, padding: "7px 11px", whiteSpace: "normal" }}>
+              <ShieldCheck size={15} style={{ flexShrink: 0 }} />
+              <span>
+                Базовый системный каркас (опора на документы &lt;sources&gt;, память диалога сессии, запрет выдумок и ссылки [1]) активен всегда для любой модели.
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--muted)" }}>
+                Режим ответов модели
+              </span>
+              {(presets.length > 0
+                ? presets
+                : [
+                    { id: "strict_rag", label: "Строгий RAG", description: "Точные факты строго по документам со ссылками [1], [2]" },
+                    { id: "code_architect", label: "Код и архитектура", description: "Разбор кода, связей модулей и конкретные фрагменты из проекта" },
+                    { id: "study_tutor", label: "Конспекты и учёба", description: "Структурированное объяснение по шагам и определения" }
+                  ]
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`session-card ${promptPreset === p.id ? "active" : ""}`}
+                  style={{ textAlign: "left", cursor: "pointer" }}
+                  onClick={() => setPromptPreset(p.id)}
+                >
+                  <div style={{ fontWeight: 700, fontSize: 13.5, color: "var(--text)" }}>{p.label}</div>
+                  <div style={{ fontSize: 12, color: "var(--muted)" }}>{p.description}</div>
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label style={{ fontSize: 12.5, fontWeight: 700, color: "var(--muted)" }}>
+                Дополнительные правила команды (необязательно)
+              </label>
+              <textarea
+                className="textarea"
+                style={{ minHeight: 90, fontFamily: "inherit" }}
+                value={customPrompt}
+                onChange={(e) => setCustomPrompt(e.target.value)}
+                placeholder="Например: Отвечай списком из 3–5 пунктов. Для кода указывай точные имена файлов."
+              />
+            </div>
+
+            <div className="row-gap" style={{ justifyContent: "flex-end" }}>
+              <button className="btn primary" type="submit" disabled={savingPrompt}>
+                {savingPrompt ? "Сохранение..." : "Сохранить инструкции"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
