@@ -19,6 +19,8 @@ interface Props {
   aiHistory: AITurn[];
   userName: string;
   userId: string;
+  activeSessionId: string;
+  activeSessionName: string;
   initialPrompt?: string;
   onSwitchModel: (peerId: string, model: string, profile: string) => Promise<void>;
   onUnloadModels: () => Promise<void>;
@@ -67,6 +69,8 @@ export const RagChat: React.FC<Props> = ({
   aiHistory,
   userName,
   userId,
+  activeSessionId,
+  activeSessionName,
   initialPrompt,
   onSwitchModel,
   onUnloadModels
@@ -169,7 +173,8 @@ export const RagChat: React.FC<Props> = ({
         targetPeer,
         userName,
         userId,
-        reqId
+        reqId,
+        activeSessionId
       );
     } finally {
       setSending(false);
@@ -226,9 +231,10 @@ export const RagChat: React.FC<Props> = ({
       {/* Right: Shared AI RAG Chat (Seamless Switcher + Resource Profiles + Who Asked + Cancel) */}
       <div className="card chat-box">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
+          <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <Cpu size={16} color="var(--accent-2)" />
             Общий AI RAG Чат
+            <span className="tag">{activeSessionName || "Общая сессия"}</span>
           </h3>
           <div className="row-gap wrap">
             <select

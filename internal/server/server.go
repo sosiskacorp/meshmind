@@ -15,6 +15,7 @@ import (
 	"meshmind/internal/indexer"
 	"meshmind/internal/kb"
 	"meshmind/internal/search"
+	"meshmind/internal/session"
 	"meshmind/internal/store"
 	filesync "meshmind/internal/sync"
 	"meshmind/internal/tunnel"
@@ -27,6 +28,7 @@ type Config struct {
 	VaultDir  string
 	Identity  *crypto.Identity
 	Store     *store.Store
+	Sessions  *session.Manager
 	KB        *kb.Manager
 	Discovery *discovery.Manager
 	Indexer   *indexer.Indexer
@@ -45,6 +47,7 @@ type Server struct {
 	vaultDir  string
 	identity  *crypto.Identity
 	store     *store.Store
+	sessions  *session.Manager
 	kb        *kb.Manager
 	discovery *discovery.Manager
 	indexer   *indexer.Indexer
@@ -58,7 +61,7 @@ type Server struct {
 	embedded  fs.FS
 
 	wsMu      sync.Mutex
-	wsClients map[*websocket.Conn]bool
+	wsClients map[*websocket.Conn]*wsClient
 }
 
 // New creates an HTTP/WebSocket Server wired from Config.
@@ -70,6 +73,7 @@ func New(cfg Config) *Server {
 		vaultDir:  cfg.VaultDir,
 		identity:  cfg.Identity,
 		store:     cfg.Store,
+		sessions:  cfg.Sessions,
 		kb:        cfg.KB,
 		discovery: cfg.Discovery,
 		indexer:   cfg.Indexer,
@@ -81,7 +85,7 @@ func New(cfg Config) *Server {
 		vault:     cfg.Vault,
 		webDir:    cfg.WebDir,
 		embedded:  embeddedDist,
-		wsClients: make(map[*websocket.Conn]bool),
+		wsClients: make(map[*websocket.Conn]*wsClient),
 	}
 }
 
@@ -133,6 +137,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/export/ai-history", s.handleExportAIHistory)
 	mux.HandleFunc("/api/import/db", s.handleImportDB)
 
+	// Workspace & Client Sessions
+	mux.HandleFunc("/api/sessions", s.handleSessions)
+	mux.HandleFunc("/api/sessions/clients", s.handleSessionClients)
+	mux.HandleFunc("/api/sessions/clients/", s.handleSessionClientByID)
+	mux.HandleFunc("/api/sessions/", s.handleSessionByID)
+
 	// Tunnel, Chat & QR
 	mux.HandleFunc("/api/tunnel/status", s.handleTunnelStatus)
 	mux.HandleFunc("/api/tunnel/start", s.handleTunnelStart)
@@ -173,7 +183,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Session-Token")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

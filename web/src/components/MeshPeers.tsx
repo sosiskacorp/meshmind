@@ -33,6 +33,7 @@ interface Props {
   tunnel: TunnelStatus;
   connectInfo?: ConnectInfo | null;
   userName: string;
+  activeSessionName: string;
   onSendChat: (text: string) => void;
   onRefresh: () => void;
   onOpenGuide: () => void;
@@ -49,6 +50,7 @@ export const MeshPeers: React.FC<Props> = ({
   tunnel,
   connectInfo,
   userName,
+  activeSessionName,
   onSendChat,
   onRefresh,
   onOpenGuide,
@@ -314,9 +316,10 @@ export const MeshPeers: React.FC<Props> = ({
       </div>
 
       <div className="card chat-box mesh-chat-box">
-        <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
+        <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <MessageSquare size={16} color="var(--accent-2)" />
-          P2P-чат комнаты (сохраняется в БД)
+          P2P-чат сессии
+          <span className="tag">{activeSessionName || "Общая сессия"}</span>
         </h3>
 
         <div className="chat-messages">

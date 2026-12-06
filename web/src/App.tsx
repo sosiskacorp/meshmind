@@ -5,6 +5,8 @@ import {
   BellOff,
   BookOpen,
   Cpu,
+  Layers,
+  Lock,
   Network,
   Palette,
   Search,
@@ -16,6 +18,7 @@ import {
 import {
   AITurn,
   ChatMessage,
+  ClientSession,
   ConnectInfo,
   GraphData,
   KBFilterParams,
@@ -27,6 +30,7 @@ import {
   TaxonomyResponse,
   TunnelStatus,
   VaultFile,
+  WorkspaceSession,
   connectPeer,
   getAIHistory,
   getAIModels,
@@ -37,8 +41,12 @@ import {
   getGraph,
   getMaterials,
   getPeers,
+  getSessionToken,
+  getSessions,
   getStatus,
   getTaxonomy,
+  joinSession,
+  setSessionToken,
   switchAIModel,
   unloadAIModels
 } from "./api";
@@ -49,6 +57,7 @@ import { OnboardingModal } from "./components/OnboardingModal";
 import { BackupModal } from "./components/BackupModal";
 import { ConnectWizardModal } from "./components/ConnectWizardModal";
 import { HelpCenterModal } from "./components/HelpCenterModal";
+import { SessionManagerModal } from "./components/SessionManagerModal";
 
 type TabId = "graph" | "rag" | "mesh";
 type ThemeId = "midnight" | "nord" | "mocha" | "daylight";
@@ -166,6 +175,23 @@ export default function App() {
   const [ragPrompt, setRagPrompt] = useState<string | undefined>(undefined);
   const wsRef = useRef<WebSocket | null>(null);
 
+  const [sessions, setSessions] = useState<WorkspaceSession[]>([]);
+  const [clients, setClients] = useState<ClientSession[]>([]);
+  const [onlineCount, setOnlineCount] = useState(0);
+  const [myClientId, setMyClientId] = useState("");
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    try {
+      return localStorage.getItem("meshmind_active_session") || "default";
+    } catch {
+      return "default";
+    }
+  });
+  const activeSessionRef = useRef(activeSessionId);
+  activeSessionRef.current = activeSessionId;
+  const [showSessions, setShowSessions] = useState(false);
+  const [pendingPinSessionId, setPendingPinSessionId] = useState("");
+  const [unreadBySession, setUnreadBySession] = useState<Record<string, number>>({});
+
   useEffect(() => {
     document.body.setAttribute("data-theme", theme);
     localStorage.setItem("meshmind_theme", theme);
@@ -213,17 +239,89 @@ export default function App() {
     }
   }, []);
 
+  const sendWsPresence = useCallback((type: "hello" | "join_session", sessionId: string, overrideNick?: string, overrideUserId?: string) => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    const saved = loadSavedProfile();
+    wsRef.current.send(
+      JSON.stringify({
+        type,
+        token: getSessionToken(),
+        sessionId,
+        userId: overrideUserId || saved?.userId || "local-user",
+        nickname: overrideNick || saved?.nickname || "Участник"
+      })
+    );
+  }, []);
+
+  const refreshSessionsState = useCallback(async () => {
+    try {
+      const res = await getSessions();
+      setSessions(res.sessions || []);
+      setClients(res.clients || []);
+      setOnlineCount(res.onlineCount || 0);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadSessionScopedData = useCallback(async (sid: string) => {
+    const [aih, ch] = await Promise.all([
+      getAIHistory(sid),
+      getChatHistory(sid).catch(() => [])
+    ]);
+    setAiHistory(aih || []);
+    setChatLog(ch || []);
+  }, []);
+
   const loadAll = useCallback(async () => {
     try {
-      const [st, pr, ai, aih, fl, ch, rt, ci] = await Promise.all([
+      const saved = loadSavedProfile();
+      const desiredSid = activeSessionRef.current || "default";
+      let resolvedSid = desiredSid;
+
+      try {
+        const joined = await joinSession(desiredSid, {
+          userId: saved?.userId || "local-user",
+          nickname: saved?.nickname || "Участник"
+        });
+        setSessionToken(joined.token);
+        setMyClientId(joined.clientId);
+        resolvedSid = joined.session.id;
+      } catch {
+        const fallbackJoin = await joinSession("default", {
+          userId: saved?.userId || "local-user",
+          nickname: saved?.nickname || "Участник"
+        }).catch(() => null);
+        if (fallbackJoin) {
+          setSessionToken(fallbackJoin.token);
+          setMyClientId(fallbackJoin.clientId);
+        }
+        resolvedSid = "default";
+        if (desiredSid !== "default") {
+          setPendingPinSessionId(desiredSid);
+          setShowSessions(true);
+        }
+      }
+
+      activeSessionRef.current = resolvedSid;
+      setActiveSessionId(resolvedSid);
+      try {
+        localStorage.setItem("meshmind_active_session", resolvedSid);
+      } catch {
+        // ignore
+      }
+      sendWsPresence("hello", resolvedSid);
+
+      const [st, pr, ai, aih, fl, ch, rt, ci, sessRes] = await Promise.all([
         getStatus(),
         getPeers(),
         getAIModels(),
-        getAIHistory(),
+        getAIHistory(resolvedSid),
         getFiles(),
-        getChatHistory(),
+        getChatHistory(resolvedSid).catch(() => []),
         getAIRuntime(),
-        getConnectInfo().catch(() => null)
+        getConnectInfo().catch(() => null),
+        getSessions()
       ]);
       setStatus(st);
       setPeers(pr.peers || []);
@@ -235,11 +333,43 @@ export default function App() {
       setTunnel(st.tunnel);
       setFiles(fl || []);
       setChatLog(ch || []);
+      setSessions(sessRes.sessions || []);
+      setClients(sessRes.clients || []);
+      setOnlineCount(sessRes.onlineCount ?? st.onlineCount ?? 0);
       await loadKB(filtersRef.current);
     } catch {
       // backend still starting
     }
-  }, [loadKB]);
+  }, [loadKB, sendWsPresence]);
+
+  const switchToSession = useCallback(
+    async (nextSessionId: string, pin?: string) => {
+      const saved = loadSavedProfile();
+      const joined = await joinSession(nextSessionId, {
+        pin,
+        userId: saved?.userId || status?.node.id || "local-user",
+        nickname: saved?.nickname || status?.node.name || "Участник"
+      });
+      setSessionToken(joined.token);
+      setMyClientId(joined.clientId);
+      activeSessionRef.current = joined.session.id;
+      setActiveSessionId(joined.session.id);
+      try {
+        localStorage.setItem("meshmind_active_session", joined.session.id);
+      } catch {
+        // ignore
+      }
+      setUnreadBySession((prev) => {
+        const next = { ...prev };
+        delete next[joined.session.id];
+        return next;
+      });
+      setPendingPinSessionId("");
+      sendWsPresence("join_session", joined.session.id);
+      await Promise.all([loadSessionScopedData(joined.session.id), refreshSessionsState()]);
+    },
+    [loadSessionScopedData, refreshSessionsState, sendWsPresence, status?.node.id, status?.node.name]
+  );
 
   useEffect(() => {
     loadKB(filters);
@@ -248,6 +378,17 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const autoPeer = params.get("peer") || params.get("invite");
+    const requestedSession = params.get("session");
+    if (requestedSession) {
+      activeSessionRef.current = requestedSession;
+      setActiveSessionId(requestedSession);
+      try {
+        localStorage.setItem("meshmind_active_session", requestedSession);
+      } catch {
+        // ignore
+      }
+      params.delete("session");
+    }
     if (autoPeer) {
       connectPeer(autoPeer)
         .then((p) => {
@@ -257,6 +398,8 @@ export default function App() {
         .catch(() => {});
       params.delete("peer");
       params.delete("invite");
+    }
+    if (autoPeer || requestedSession) {
       const cleanUrl = params.toString()
         ? `${window.location.pathname}?${params.toString()}`
         : window.location.pathname;
@@ -270,22 +413,51 @@ export default function App() {
     const ws = new WebSocket(`${proto}://${window.location.host}/ws`);
     wsRef.current = ws;
 
+    ws.onopen = () => {
+      sendWsPresence("hello", activeSessionRef.current);
+    };
+
     ws.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === "chat") {
           const cm = msg.payload as ChatMessage;
-          setChatLog((prev) => [...prev, cm]);
+          const sid = cm.sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setChatLog((prev) => [...prev, cm]);
+          } else {
+            setUnreadBySession((prev) => ({ ...prev, [sid]: (prev[sid] || 0) + 1 }));
+          }
           const myNick = loadSavedProfile()?.nickname;
           if (cm.sender !== myNick) {
-            if (tabRef.current !== "mesh") setUnreadMesh((c) => c + 1);
-            notify(`Новое сообщение: ${cm.sender}`, cm.text);
+            if (sid === activeSessionRef.current && tabRef.current !== "mesh") setUnreadMesh((c) => c + 1);
+            notify(`Новое сообщение (${cm.sender})`, cm.text);
           }
         } else if (msg.type === "file_added") {
           setFiles((prev) => [msg.payload, ...prev.filter((f) => f.id !== msg.payload.id)]);
           notify("Новый файл в комнате", msg.payload.name);
         } else if (msg.type === "peers_updated") {
           setPeers(msg.payload || []);
+        } else if (msg.type === "sessions_updated") {
+          const updatedList = (msg.payload?.sessions || []) as WorkspaceSession[];
+          refreshSessionsState();
+          if (updatedList.length > 0 && !updatedList.some((s) => s.id === activeSessionRef.current)) {
+            switchToSession("default").catch(() => {});
+            notify("Сессия удалена", "Вы переключены в «Общую сессию»");
+          }
+        } else if (msg.type === "presence_updated") {
+          if (Array.isArray(msg.payload?.clients)) {
+            setClients(msg.payload.clients);
+          }
+          if (typeof msg.payload?.onlineCount === "number") {
+            setOnlineCount(msg.payload.onlineCount);
+          }
+          refreshSessionsState();
+        } else if (msg.type === "session_revoked") {
+          setSessionToken("");
+          setMyClientId("");
+          notify("Сессия завершена", msg.payload?.reason || "Вы были отключены от сессии");
+          switchToSession("default").catch(() => {});
         } else if (msg.type === "model_status") {
           setModelStatus(msg.payload);
         } else if (msg.type === "model_runtime") {
@@ -299,22 +471,33 @@ export default function App() {
           getConnectInfo().then(setConnectInfo).catch(() => {});
         } else if (msg.type === "ai_turn_started") {
           const turn = msg.payload as AITurn;
-          setAiHistory((prev) => [...prev, { ...turn, streaming: true }]);
+          const sid = turn.sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setAiHistory((prev) => [...prev, { ...turn, streaming: true }]);
+          }
         } else if (msg.type === "ai_stream") {
-          const { id, delta } = msg.payload as { id: string; delta: string };
-          setAiHistory((prev) =>
-            prev.map((t) => (t.id === id ? { ...t, answer: (t.answer || "") + delta } : t))
-          );
+          const { id, sessionId, delta } = msg.payload as { id: string; sessionId?: string; delta: string };
+          const sid = sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setAiHistory((prev) =>
+              prev.map((t) => (t.id === id ? { ...t, answer: (t.answer || "") + delta } : t))
+            );
+          }
         } else if (msg.type === "ai_turn_completed") {
           const turn = msg.payload as AITurn;
-          setAiHistory((prev) => {
-            const exists = prev.some((t) => t.id === turn.id);
-            if (exists) {
-              return prev.map((t) => (t.id === turn.id ? { ...turn, streaming: false } : t));
-            }
-            return [...prev, { ...turn, streaming: false }];
-          });
-          if (tabRef.current !== "rag") setUnreadRag((c) => c + 1);
+          const sid = turn.sessionId || "default";
+          if (sid === activeSessionRef.current) {
+            setAiHistory((prev) => {
+              const exists = prev.some((t) => t.id === turn.id);
+              if (exists) {
+                return prev.map((t) => (t.id === turn.id ? { ...turn, streaming: false } : t));
+              }
+              return [...prev, { ...turn, streaming: false }];
+            });
+            if (tabRef.current !== "rag") setUnreadRag((c) => c + 1);
+          } else {
+            setUnreadBySession((prev) => ({ ...prev, [sid]: (prev[sid] || 0) + 1 }));
+          }
           notify(
             turn.cancelled ? "Запрос ИИ отменён" : `Ответ ИИ готов (${turn.askedBy})`,
             turn.question
@@ -333,7 +516,7 @@ export default function App() {
     return () => {
       ws.close();
     };
-  }, [loadAll, loadKB, notify]);
+  }, [loadAll, loadKB, notify, refreshSessionsState, sendWsPresence, switchToSession]);
 
   const effectiveName = profile?.nickname || status?.node.name || "Участник";
   const effectiveUserId = profile?.userId || status?.node.id || "local-user";
@@ -347,6 +530,7 @@ export default function App() {
     };
     setProfile(next);
     localStorage.setItem("meshmind_profile", JSON.stringify(next));
+    sendWsPresence("hello", activeSessionRef.current, clean, next.userId);
   };
 
   const sendWsChat = (text: string) => {
@@ -354,12 +538,17 @@ export default function App() {
     wsRef.current.send(
       JSON.stringify({
         type: "chat",
+        sessionId: activeSessionRef.current,
         sender: effectiveName,
         senderId: effectiveUserId,
         text
       })
     );
   };
+
+  const activeSessionObj = sessions.find((s) => s.id === activeSessionId);
+  const activeSessionName = activeSessionObj?.name || "Общая сессия";
+  const activeSessionHasPin = Boolean(activeSessionObj?.hasPin);
 
   const handleTabSwitch = (next: TabId) => {
     setTab(next);
@@ -415,6 +604,17 @@ export default function App() {
               aria-label="Ваш никнейм"
             />
           </label>
+
+          <button
+            className="btn sm session-pill-btn"
+            type="button"
+            onClick={() => setShowSessions(true)}
+            title="Переключить рабочую сессию или посмотреть участников онлайн"
+          >
+            {activeSessionHasPin ? <Lock size={13} color="var(--amber)" /> : <Layers size={13} color="var(--accent)" />}
+            <span className="session-pill-name">{activeSessionName}</span>
+            <span className="session-online-badge">{onlineCount}</span>
+          </button>
 
           <span className="pill">
             <Shield size={13} color="var(--green)" />
@@ -536,6 +736,8 @@ export default function App() {
           aiHistory={aiHistory}
           userName={effectiveName}
           userId={effectiveUserId}
+          activeSessionId={activeSessionId}
+          activeSessionName={activeSessionName}
           initialPrompt={ragPrompt}
           onSwitchModel={handleSwitchModel}
           onUnloadModels={handleUnloadModels}
@@ -553,6 +755,7 @@ export default function App() {
           tunnel={tunnel}
           connectInfo={connectInfo}
           userName={effectiveName}
+          activeSessionName={activeSessionName}
           onSendChat={sendWsChat}
           onRefresh={loadAll}
           onOpenGuide={() => setShowGuide(true)}
@@ -572,6 +775,9 @@ export default function App() {
           lanUrl={status?.lanUrl || ""}
           tunnel={tunnel}
           connectInfo={connectInfo}
+          activeSessionId={activeSessionId}
+          activeSessionName={activeSessionName}
+          activeSessionHasPin={activeSessionHasPin}
           copiedKey={copiedKey}
           onCopy={handleCopyText}
           onConnected={loadAll}
@@ -580,8 +786,32 @@ export default function App() {
         />
       )}
 
+      {showSessions && (
+        <SessionManagerModal
+          sessions={sessions}
+          clients={clients}
+          activeSessionId={activeSessionId}
+          myClientId={myClientId}
+          userName={effectiveName}
+          unreadBySession={unreadBySession}
+          pendingPinSessionId={pendingPinSessionId}
+          baseInviteUrl={connectInfo?.bestUrl || status?.lanUrl || ""}
+          copiedKey={copiedKey}
+          onCopy={handleCopyText}
+          onSwitchSession={switchToSession}
+          onRefreshSessions={refreshSessionsState}
+          onNotify={notify}
+          onClose={() => {
+            setShowSessions(false);
+            setPendingPinSessionId("");
+          }}
+        />
+      )}
+
       {showBackup && (
         <BackupModal
+          activeSessionId={activeSessionId}
+          activeSessionName={activeSessionName}
           onClose={() => setShowBackup(false)}
           onImported={loadAll}
           onNotify={notify}

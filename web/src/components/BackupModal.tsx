@@ -1,14 +1,22 @@
 import React, { useState } from "react";
 import { Download } from "lucide-react";
-import { importBackupDB } from "../api";
+import { buildSessionUrl, importBackupDB } from "../api";
 
 interface Props {
+  activeSessionId: string;
+  activeSessionName: string;
   onClose: () => void;
   onImported: () => Promise<void>;
   onNotify: (title: string, body: string) => void;
 }
 
-export const BackupModal: React.FC<Props> = ({ onClose, onImported, onNotify }) => {
+export const BackupModal: React.FC<Props> = ({
+  activeSessionId,
+  activeSessionName,
+  onClose,
+  onImported,
+  onNotify
+}) => {
   const [backupMsg, setBackupMsg] = useState("");
 
   const handleImportBackup = async (file: File | undefined) => {
@@ -38,13 +46,13 @@ export const BackupModal: React.FC<Props> = ({ onClose, onImported, onNotify }) 
             <Download size={14} />
             Скачать полный бэкап БД + файлы (.json)
           </a>
-          <a className="btn" href="/api/export/chat">
+          <a className="btn" href={buildSessionUrl("/api/export/chat", activeSessionId)}>
             <Download size={14} />
-            Скачать переписку чата (.md)
+            Скачать переписку чата · {activeSessionName} (.md)
           </a>
-          <a className="btn" href="/api/export/ai-history">
+          <a className="btn" href={buildSessionUrl("/api/export/ai-history", activeSessionId)}>
             <Download size={14} />
-            Скачать историю общения с ИИ (.md)
+            Скачать историю ИИ · {activeSessionName} (.md)
           </a>
         </div>
 

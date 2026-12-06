@@ -6,6 +6,9 @@ interface Props {
   lanUrl: string;
   tunnel: TunnelStatus;
   connectInfo: ConnectInfo | null;
+  activeSessionId: string;
+  activeSessionName: string;
+  activeSessionHasPin: boolean;
   copiedKey: string;
   onCopy: (key: string, val: string) => void;
   onConnected: () => Promise<void>;
@@ -17,6 +20,9 @@ export const ConnectWizardModal: React.FC<Props> = ({
   lanUrl,
   tunnel,
   connectInfo,
+  activeSessionId,
+  activeSessionName,
+  activeSessionHasPin,
   copiedKey,
   onCopy,
   onConnected,
@@ -45,6 +51,12 @@ export const ConnectWizardModal: React.FC<Props> = ({
       setJoinBusy(false);
     }
   };
+
+  const sessionLinkSuffix =
+    activeSessionId && activeSessionId !== "default"
+      ? `${connectInfo?.inviteLink?.includes("?") ? "&" : "?"}session=${encodeURIComponent(activeSessionId)}`
+      : "";
+  const fullInviteLink = connectInfo?.inviteLink ? `${connectInfo.inviteLink}${sessionLinkSuffix}` : "";
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -140,16 +152,22 @@ export const ConnectWizardModal: React.FC<Props> = ({
                 </div>
               )}
 
-              {connectInfo?.inviteLink && (
+              {fullInviteLink && (
                 <div className="code-block">
-                  <span>{connectInfo.inviteLink}</span>
+                  <span>{fullInviteLink}</span>
                   <button
                     className="btn btn-xs"
                     type="button"
-                    onClick={() => onCopy("invlink", connectInfo.inviteLink)}
+                    onClick={() => onCopy("invlink", fullInviteLink)}
                   >
                     {copiedKey === "invlink" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
                   </button>
+                </div>
+              )}
+              {activeSessionId && activeSessionId !== "default" && (
+                <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                  Ссылка приведёт сразу в сессию <strong>«{activeSessionName}»</strong>
+                  {activeSessionHasPin ? " (понадобится PIN-код)" : ""}.
                 </div>
               )}
               {tunnel.error && <div style={{ color: "var(--amber)", fontSize: 12 }}>{tunnel.error}</div>}

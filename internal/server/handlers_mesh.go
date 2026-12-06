@@ -48,6 +48,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.discovery.UpdateSelf(hasOllama, models, modelSt)
 	snap := s.indexer.Snapshot()
 
+	onlineCount := 0
+	sessionCount := 1
+	if s.sessions != nil {
+		onlineCount = s.sessions.OnlineCount()
+		sessionCount = len(s.sessions.ListSessions(s.sessionTokenFromRequest(r)))
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"node":         s.discovery.Self(),
 		"lanUrl":       fmt.Sprintf("http://%s:%d", s.lanIP, s.port),
@@ -55,6 +62,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"chunkCount":   len(snap.Chunks),
 		"peerCount":    len(s.discovery.Peers()),
 		"fileCount":    len(s.vault.List()),
+		"onlineCount":  onlineCount,
+		"sessionCount": sessionCount,
 		"modelStatus":  modelSt,
 		"modelRuntime": s.resources.Runtime(),
 		"tunnel":       s.tunnel.Status(),
@@ -145,15 +154,23 @@ func (s *Server) handleExportDB(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportChat(w http.ResponseWriter, r *http.Request) {
+	sid := s.sessionIDFromQuery(r)
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="meshmind_chat.md"`)
-	_, _ = w.Write([]byte(s.store.ExportChatMarkdown()))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="meshmind_chat_%s.md"`, sid))
+	_, _ = w.Write([]byte(s.store.ExportChatMarkdownForSession(sid)))
 }
 
 func (s *Server) handleExportAIHistory(w http.ResponseWriter, r *http.Request) {
+	sid := s.sessionIDFromQuery(r)
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="meshmind_ai_history.md"`)
-	_, _ = w.Write([]byte(s.store.ExportAIHistoryMarkdown()))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="meshmind_ai_history_%s.md"`, sid))
+	_, _ = w.Write([]byte(s.store.ExportAIHistoryMarkdownForSession(sid)))
 }
 
 func (s *Server) handleImportDB(w http.ResponseWriter, r *http.Request) {
@@ -180,6 +197,12 @@ func (s *Server) handleImportDB(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = s.indexer.ScanOnce()
 	s.BroadcastEvent("kb_updated", map[string]string{"kind": "import"})
+	if s.sessions != nil {
+		s.BroadcastEvent("sessions_updated", map[string]any{
+			"sessions":    s.sessions.ListSessions(""),
+			"onlineCount": s.sessions.OnlineCount(),
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"documents": len(bundle.Documents),
@@ -235,7 +258,11 @@ func (s *Server) handleTunnelCustom(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleChatHistory(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.ChatHistory())
+	sid := s.sessionIDFromQuery(r)
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.store.ChatHistoryForSession(sid))
 }
 
 func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {

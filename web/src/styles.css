@@ -486,6 +486,81 @@ button, input, select, textarea { font-family: inherit; }
 }
 .readiness-row { display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* Sessions & Live Client Presence */
+.session-pill-btn {
+  max-width: 240px;
+  border-color: rgba(56, 189, 248, 0.42);
+}
+.session-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+.session-online-badge {
+  background: rgba(34, 197, 94, 0.2);
+  color: var(--green);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.session-card, .client-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.session-card.active {
+  border-color: var(--accent);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(168, 85, 247, 0.08));
+}
+.client-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.session-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.session-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.session-pin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.online-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.online-dot.on {
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
+}
+.online-dot.off {
+  background: var(--muted);
+  opacity: 0.6;
+}
+
 /* Responsive Breakpoints: Ultrawide -> Laptop -> Tablet -> Mobile -> Small Phone */
 @media (min-width: 1680px) {
   .app-shell { max-width: 1680px; }
@@ -530,6 +605,8 @@ button, input, select, textarea { font-family: inherit; }
 
 @media (max-width: 560px) {
   .brand-sub { display: none; }
+  .session-form-grid { grid-template-columns: 1fr; }
+  .session-pill-btn { max-width: 100%; }
   .kb-filter-row { grid-template-columns: 1fr; }
   .kb-filter-row > input:first-child { grid-column: auto; }
   .tabs-nav { flex-direction: column; }

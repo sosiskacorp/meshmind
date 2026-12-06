@@ -79,10 +79,50 @@ export interface StatusResponse {
   chunkCount: number;
   peerCount: number;
   fileCount: number;
+  onlineCount?: number;
+  sessionCount?: number;
   modelStatus: ModelStatus;
   modelRuntime?: ModelRuntime;
   connectInfo?: ConnectInfo;
   tunnel: TunnelStatus;
+}
+
+export interface WorkspaceSession {
+  id: string;
+  name: string;
+  description?: string;
+  hasPin: boolean;
+  unlocked: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  chatCount: number;
+  aiCount: number;
+  onlineCount: number;
+}
+
+export interface ClientSession {
+  clientId: string;
+  userId: string;
+  nickname: string;
+  device: string;
+  sessionId: string;
+  online: boolean;
+  connectedAt: string;
+  lastSeen: string;
+}
+
+export interface SessionsResponse {
+  sessions: WorkspaceSession[];
+  clients: ClientSession[];
+  onlineCount: number;
+}
+
+export interface JoinSessionResponse {
+  token: string;
+  clientId: string;
+  session: WorkspaceSession;
+  client: ClientSession;
 }
 
 export interface Category {
@@ -204,6 +244,7 @@ export interface Citation {
 
 export interface AITurn {
   id: string;
+  sessionId?: string;
   requestId: string;
   askedBy: string;
   askedById: string;
@@ -239,6 +280,7 @@ export interface VaultFile {
 
 export interface ChatMessage {
   id: string;
+  sessionId?: string;
   sender: string;
   senderId?: string;
   text: string;
@@ -260,8 +302,48 @@ function buildFilterQS(f?: KBFilterParams): string {
   return s ? `?${s}` : "";
 }
 
+const SESSION_TOKEN_KEY = "meshmind_session_token";
+
+export function getSessionToken(): string {
+  try {
+    return localStorage.getItem(SESSION_TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSessionToken(token: string): void {
+  try {
+    if (token) {
+      localStorage.setItem(SESSION_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(SESSION_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function withSessionHeaders(headersInit?: HeadersInit): Headers {
+  const h = new Headers(headersInit);
+  const tok = getSessionToken();
+  if (tok && !h.has("X-Session-Token")) {
+    h.set("X-Session-Token", tok);
+  }
+  return h;
+}
+
+export function buildSessionUrl(path: string, sessionId?: string): string {
+  const p = new URLSearchParams();
+  if (sessionId) p.set("sessionId", sessionId);
+  const tok = getSessionToken();
+  if (tok) p.set("token", tok);
+  const qs = p.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
 async function requestJSON<T>(url: string, init?: RequestInit, fallbackError?: string): Promise<T> {
-  const r = await fetch(url, init);
+  const r = await fetch(url, { ...init, headers: withSessionHeaders(init?.headers) });
   if (!r.ok) {
     throw new Error(fallbackError || (await r.text()));
   }
@@ -278,7 +360,7 @@ function sendJSON<T>(url: string, method: "POST" | "PUT" | "DELETE", body?: unkn
 }
 
 async function requestOrFallback<T>(url: string, fallback: T, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, init);
+  const r = await fetch(url, { ...init, headers: withSessionHeaders(init?.headers) });
   return r.ok ? (r.json() as Promise<T>) : fallback;
 }
 
@@ -368,7 +450,8 @@ export const getAIModels = (): Promise<{
     modelStatus: { busy: false, queueLength: 0 }
   });
 
-export const getAIHistory = (): Promise<AITurn[]> => requestOrFallback("/api/ai/history", []);
+export const getAIHistory = (sessionId = "default"): Promise<AITurn[]> =>
+  requestOrFallback(`/api/ai/history?sessionId=${encodeURIComponent(sessionId)}`, []);
 
 export const askRAG = (
   question: string,
@@ -376,14 +459,15 @@ export const askRAG = (
   peerId: string,
   userName: string,
   userId: string,
-  requestId: string
+  requestId: string,
+  sessionId = "default"
 ): Promise<AskResponse> =>
   requestJSON(
     "/api/ai/ask",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, model, peerId, userName, userId, requestId })
+      body: JSON.stringify({ question, model, peerId, userName, userId, requestId, sessionId })
     },
     "AI request failed"
   );
@@ -459,4 +543,34 @@ export function uploadFile(file: File, uploader: string): Promise<VaultFile> {
   return requestJSON("/api/files/upload", { method: "POST", body: fd });
 }
 
-export const getChatHistory = (): Promise<ChatMessage[]> => requestJSON("/api/chat");
+export const getChatHistory = (sessionId = "default"): Promise<ChatMessage[]> =>
+  requestJSON(`/api/chat?sessionId=${encodeURIComponent(sessionId)}`);
+
+export const getSessions = (): Promise<SessionsResponse> =>
+  requestOrFallback("/api/sessions", { sessions: [], clients: [], onlineCount: 0 });
+
+export const createSession = (payload: {
+  name: string;
+  description?: string;
+  pin?: string;
+  createdBy: string;
+}): Promise<{ session: WorkspaceSession; token: string }> =>
+  sendJSON("/api/sessions", "POST", payload);
+
+export const updateSession = (
+  id: string,
+  payload: { name?: string; description?: string; pin?: string; clearPin?: boolean }
+): Promise<WorkspaceSession> =>
+  sendJSON(`/api/sessions/${encodeURIComponent(id)}`, "PUT", payload);
+
+export const deleteSession = (id: string): Promise<{ deleted: boolean }> =>
+  sendJSON(`/api/sessions/${encodeURIComponent(id)}`, "DELETE");
+
+export const joinSession = (
+  id: string,
+  payload: { pin?: string; userId: string; nickname: string; device?: string }
+): Promise<JoinSessionResponse> =>
+  sendJSON(`/api/sessions/${encodeURIComponent(id)}/join`, "POST", payload);
+
+export const revokeClientSession = (clientId: string): Promise<{ revoked: boolean }> =>
+  sendJSON(`/api/sessions/clients/${encodeURIComponent(clientId)}`, "DELETE");

@@ -57,7 +57,11 @@ func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAIHistory(w http.ResponseWriter, r *http.Request) {
-	hist := s.store.AIHistory()
+	sid := s.sessionIDFromQuery(r)
+	if !s.requireSessionAccess(w, r, sid) {
+		return
+	}
+	hist := s.store.AIHistoryForSession(sid)
 	if hist == nil {
 		hist = []store.AITurn{}
 	}
@@ -69,6 +73,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		SessionID string `json:"sessionId"`
 		RequestID string `json:"requestId"`
 		Question  string `json:"question"`
 		Model     string `json:"model"`
@@ -77,6 +82,10 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		UserID    string `json:"userId"`
 	}
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	sid := store.NormalizeSessionID(req.SessionID)
+	if !s.requireSessionAccess(w, r, sid) {
 		return
 	}
 	q := strings.TrimSpace(req.Question)
@@ -129,6 +138,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	turnID := fmt.Sprintf("turn-%d", time.Now().UnixNano())
 	initialTurn := store.AITurn{
 		ID:        turnID,
+		SessionID: sid,
 		RequestID: reqID,
 		AskedBy:   userName,
 		AskedByID: userID,
@@ -137,14 +147,15 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		Model:     model,
 		CreatedAt: time.Now(),
 	}
-	s.BroadcastEvent("ai_turn_started", initialTurn)
+	s.BroadcastSessionEvent(sid, "ai_turn_started", initialTurn)
 
 	resp := s.ollama.AnswerWithRAG(
 		r.Context(), reqID, userName, s.discovery.Self().Name,
 		q, model, prof, hits, s.identity, remoteURL, remotePub, s.tracker,
 		func(delta string) {
-			s.BroadcastEvent("ai_stream", map[string]string{
+			s.BroadcastSessionEvent(sid, "ai_stream", map[string]string{
 				"id":        turnID,
+				"sessionId": sid,
 				"requestId": reqID,
 				"delta":     delta,
 			})
@@ -153,6 +164,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 
 	finalTurn := store.AITurn{
 		ID:        turnID,
+		SessionID: sid,
 		RequestID: reqID,
 		AskedBy:   userName,
 		AskedByID: userID,
@@ -166,7 +178,7 @@ func (s *Server) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: initialTurn.CreatedAt,
 	}
 	_ = s.store.UpsertAITurn(finalTurn)
-	s.BroadcastEvent("ai_turn_completed", finalTurn)
+	s.BroadcastSessionEvent(sid, "ai_turn_completed", finalTurn)
 
 	writeJSON(w, http.StatusOK, resp)
 }

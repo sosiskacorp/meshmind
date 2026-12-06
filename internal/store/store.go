@@ -11,6 +11,29 @@ import (
 	"time"
 )
 
+// DefaultSessionID identifies the built-in shared team session.
+const DefaultSessionID = "default"
+
+// NormalizeSessionID returns DefaultSessionID when id is blank.
+func NormalizeSessionID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return DefaultSessionID
+	}
+	return trimmed
+}
+
+// WorkspaceSession represents a named collaborative room/session with optional PIN protection.
+type WorkspaceSession struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	PinHash     string    `json:"pinHash,omitempty"`
+	CreatedBy   string    `json:"createdBy"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
 // Category groups related Knowledge Base topics.
 type Category struct {
 	ID        string    `json:"id"`
@@ -57,6 +80,7 @@ type CustomEdge struct {
 // ChatMessage represents a persisted P2P room message.
 type ChatMessage struct {
 	ID        string    `json:"id"`
+	SessionID string    `json:"sessionId,omitempty"`
 	Sender    string    `json:"sender"`
 	SenderID  string    `json:"senderId,omitempty"`
 	Text      string    `json:"text"`
@@ -78,6 +102,7 @@ type Citation struct {
 // AITurn represents a shared RAG conversation turn persisted across sessions.
 type AITurn struct {
 	ID        string     `json:"id"`
+	SessionID string     `json:"sessionId,omitempty"`
 	RequestID string     `json:"requestId"`
 	AskedBy   string     `json:"askedBy"`
 	AskedByID string     `json:"askedById"`
@@ -95,6 +120,7 @@ type AITurn struct {
 type DBState struct {
 	Version          int                     `json:"version"`
 	ExportedAt       time.Time               `json:"exportedAt,omitempty"`
+	Sessions         []WorkspaceSession      `json:"sessions,omitempty"`
 	Categories       []Category              `json:"categories"`
 	Topics           []Topic                 `json:"topics"`
 	Materials        map[string]MaterialMeta `json:"materials"`
@@ -124,6 +150,37 @@ type Store struct {
 	state DBState
 }
 
+func ensureDefaultSession(st *DBState) {
+	now := time.Now()
+	for i := range st.Sessions {
+		if st.Sessions[i].ID == DefaultSessionID {
+			if strings.TrimSpace(st.Sessions[i].Name) == "" {
+				st.Sessions[i].Name = "Общая сессия"
+			}
+			return
+		}
+	}
+	def := WorkspaceSession{
+		ID:          DefaultSessionID,
+		Name:        "Общая сессия",
+		Description: "Основная комната команды",
+		CreatedBy:   "MeshMind",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	st.Sessions = append([]WorkspaceSession{def}, st.Sessions...)
+}
+
+func touchSessionLocked(st *DBState, sessionID string, ts time.Time) {
+	sid := NormalizeSessionID(sessionID)
+	for i := range st.Sessions {
+		if st.Sessions[i].ID == sid {
+			st.Sessions[i].UpdatedAt = ts
+			return
+		}
+	}
+}
+
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
@@ -131,7 +188,7 @@ func Open(path string) (*Store, error) {
 	s := &Store{
 		path: path,
 		state: DBState{
-			Version:          4,
+			Version:          5,
 			Materials:        make(map[string]MaterialMeta),
 			DeletedMaterials: make(map[string]time.Time),
 		},
@@ -147,17 +204,20 @@ func Open(path string) (*Store, error) {
 			if loaded.DeletedMaterials == nil {
 				loaded.DeletedMaterials = make(map[string]time.Time)
 			}
-			loaded.Version = 4
+			loaded.Version = 5
 			s.state = loaded
 		}
 	}
+
+	ensureDefaultSession(&s.state)
 
 	if len(s.state.ChatLog) == 0 {
 		s.state.ChatLog = []ChatMessage{
 			{
 				ID:        "boot-1",
+				SessionID: DefaultSessionID,
 				Sender:    "MeshMind",
-				Text:      "Узел MeshMind активен. База знаний, граф связей, переписки и история ИИ сохраняются автоматически.",
+				Text:      "Узел MeshMind активен. База знаний, граф связей, сессии, переписки и история ИИ сохраняются автоматически.",
 				Encrypted: true,
 				CreatedAt: time.Now(),
 			},
@@ -188,6 +248,7 @@ func (s *Store) Snapshot() DBState {
 }
 
 func (s *Store) cloneLocked() DBState {
+	sessions := append([]WorkspaceSession(nil), s.state.Sessions...)
 	cats := append([]Category(nil), s.state.Categories...)
 	tops := append([]Topic(nil), s.state.Topics...)
 	edges := append([]CustomEdge(nil), s.state.CustomEdges...)
@@ -207,6 +268,7 @@ func (s *Store) cloneLocked() DBState {
 	return DBState{
 		Version:          s.state.Version,
 		ExportedAt:       time.Now(),
+		Sessions:         sessions,
 		Categories:       cats,
 		Topics:           tops,
 		Materials:        mats,
@@ -232,11 +294,13 @@ func (s *Store) Update(fn func(st *DBState)) error {
 }
 
 func (s *Store) AppendChat(msg ChatMessage) error {
+	msg.SessionID = NormalizeSessionID(msg.SessionID)
 	return s.Update(func(st *DBState) {
 		st.ChatLog = append(st.ChatLog, msg)
-		if len(st.ChatLog) > 500 {
-			st.ChatLog = st.ChatLog[len(st.ChatLog)-500:]
+		if len(st.ChatLog) > 1000 {
+			st.ChatLog = st.ChatLog[len(st.ChatLog)-1000:]
 		}
+		touchSessionLocked(st, msg.SessionID, time.Now())
 	})
 }
 
@@ -248,8 +312,24 @@ func (s *Store) ChatHistory() []ChatMessage {
 	return out
 }
 
+// ChatHistoryForSession returns persisted chat messages belonging to sessionID.
+func (s *Store) ChatHistoryForSession(sessionID string) []ChatMessage {
+	sid := NormalizeSessionID(sessionID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ChatMessage, 0)
+	for _, m := range s.state.ChatLog {
+		if NormalizeSessionID(m.SessionID) == sid {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (s *Store) UpsertAITurn(turn AITurn) error {
+	turn.SessionID = NormalizeSessionID(turn.SessionID)
 	return s.Update(func(st *DBState) {
+		touchSessionLocked(st, turn.SessionID, time.Now())
 		for i := range st.AIHistory {
 			if st.AIHistory[i].ID == turn.ID || (turn.RequestID != "" && st.AIHistory[i].RequestID == turn.RequestID) {
 				st.AIHistory[i] = turn
@@ -257,8 +337,8 @@ func (s *Store) UpsertAITurn(turn AITurn) error {
 			}
 		}
 		st.AIHistory = append(st.AIHistory, turn)
-		if len(st.AIHistory) > 300 {
-			st.AIHistory = st.AIHistory[len(st.AIHistory)-300:]
+		if len(st.AIHistory) > 500 {
+			st.AIHistory = st.AIHistory[len(st.AIHistory)-500:]
 		}
 	})
 }
@@ -271,10 +351,29 @@ func (s *Store) AIHistory() []AITurn {
 	return out
 }
 
+// AIHistoryForSession returns persisted AI turns belonging to sessionID.
+func (s *Store) AIHistoryForSession(sessionID string) []AITurn {
+	sid := NormalizeSessionID(sessionID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]AITurn, 0)
+	for _, t := range s.state.AIHistory {
+		if NormalizeSessionID(t.SessionID) == sid {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func (s *Store) ExportChatMarkdown() string {
-	chats := s.ChatHistory()
+	return s.ExportChatMarkdownForSession(DefaultSessionID)
+}
+
+// ExportChatMarkdownForSession exports chat logs for a specific session as Markdown.
+func (s *Store) ExportChatMarkdownForSession(sessionID string) string {
+	chats := s.ChatHistoryForSession(sessionID)
 	var b strings.Builder
-	b.WriteString("# MeshMind — Экспорт чата комнаты\n\n")
+	fmt.Fprintf(&b, "# MeshMind — Экспорт чата сессии (%s)\n\n", NormalizeSessionID(sessionID))
 	for _, m := range chats {
 		fmt.Fprintf(&b, "- **[%s] %s:** %s\n", m.CreatedAt.Format("2006-01-02 15:04:05"), m.Sender, m.Text)
 	}
@@ -282,12 +381,17 @@ func (s *Store) ExportChatMarkdown() string {
 }
 
 func (s *Store) ExportAIHistoryMarkdown() string {
-	turns := s.AIHistory()
+	return s.ExportAIHistoryMarkdownForSession(DefaultSessionID)
+}
+
+// ExportAIHistoryMarkdownForSession exports AI RAG history for a specific session as Markdown.
+func (s *Store) ExportAIHistoryMarkdownForSession(sessionID string) string {
+	turns := s.AIHistoryForSession(sessionID)
 	sort.SliceStable(turns, func(i, j int) bool {
 		return turns[i].CreatedAt.Before(turns[j].CreatedAt)
 	})
 	var b strings.Builder
-	b.WriteString("# MeshMind — История общения с ИИ (RAG)\n\n")
+	fmt.Fprintf(&b, "# MeshMind — История общения с ИИ (RAG · сессия %s)\n\n", NormalizeSessionID(sessionID))
 	for i, t := range turns {
 		fmt.Fprintf(&b, "## %d. Вопрос от %s (%s)\n\n", i+1, t.AskedBy, t.CreatedAt.Format("2006-01-02 15:04:05"))
 		fmt.Fprintf(&b, "**Вопрос:** %s\n\n", t.Question)
@@ -306,7 +410,8 @@ func (s *Store) ReplaceAll(st DBState) error {
 	if st.DeletedMaterials == nil {
 		st.DeletedMaterials = make(map[string]time.Time)
 	}
-	st.Version = 4
+	ensureDefaultSession(&st)
+	st.Version = 5
 	s.state = st
 	return s.saveLocked()
 }

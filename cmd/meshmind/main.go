@@ -18,6 +18,7 @@ import (
 	"meshmind/internal/kb"
 	"meshmind/internal/search"
 	"meshmind/internal/server"
+	"meshmind/internal/session"
 	"meshmind/internal/store"
 	filesync "meshmind/internal/sync"
 	"meshmind/internal/tunnel"
@@ -110,6 +111,26 @@ func main() {
 
 	kbMgr = kb.NewManager(absVault, st, idx)
 
+	var sessMgr *session.Manager
+	sessMgr = session.NewManager(st, func(ev string) {
+		if srv == nil {
+			return
+		}
+		if ev == "sessions_updated" {
+			srv.BroadcastEvent("sessions_updated", map[string]any{
+				"sessions":    sessMgr.ListSessions(""),
+				"onlineCount": sessMgr.OnlineCount(),
+			})
+			return
+		}
+		if ev == "presence_updated" {
+			srv.BroadcastEvent("presence_updated", map[string]any{
+				"clients":     sessMgr.ListClients(),
+				"onlineCount": sessMgr.OnlineCount(),
+			})
+		}
+	})
+
 	initModelStatus := tracker.Status()
 	selfPeer := discovery.Peer{
 		ID:             id.Fingerprint,
@@ -135,6 +156,7 @@ func main() {
 		VaultDir:  absVault,
 		Identity:  id,
 		Store:     st,
+		Sessions:  sessMgr,
 		KB:        kbMgr,
 		Discovery: disc,
 		Indexer:   idx,
