@@ -69,3 +69,49 @@ func TestHybridSearchAndKnowledgeGraph(t *testing.T) {
 		t.Fatal("expected semantic edge between doc1 and doc2")
 	}
 }
+
+func TestAutoLinksCodeImportsMarkdownAndSymbols(t *testing.T) {
+	docs := []indexer.Document{
+		{
+			ID:      "auth",
+			Name:    "auth.ts",
+			RelPath: "src/auth/auth.ts",
+			Ext:     ".ts",
+			Content: "export function verifySessionToken(raw: string): boolean { return raw.length > 0; }",
+		},
+		{
+			ID:      "app",
+			Name:    "app.ts",
+			RelPath: "src/app.ts",
+			Ext:     ".ts",
+			Content: "import { verifySessionToken } from './auth/auth';\nconst ok = verifySessionToken('abc');",
+		},
+		{
+			ID:      "readme",
+			Name:    "README.md",
+			RelPath: "README.md",
+			Ext:     ".md",
+			Content: "# Project Overview\nEntrypoint is in [Application](src/app.ts).",
+		},
+	}
+
+	eng := NewEngine()
+	eng.Rebuild(indexer.Snapshot{Docs: docs})
+	g := eng.Graph()
+
+	hasPair := func(a, b string) bool {
+		for _, e := range g.Edges {
+			if (e.Source == a && e.Target == b) || (e.Source == b && e.Target == a) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !hasPair("app", "auth") {
+		t.Fatalf("expected structural import edge between app.ts and auth.ts, got %+v", g.Edges)
+	}
+	if !hasPair("readme", "app") {
+		t.Fatalf("expected markdown link edge between README.md and app.ts, got %+v", g.Edges)
+	}
+}

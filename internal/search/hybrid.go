@@ -264,7 +264,7 @@ func buildKnowledgeGraph(docs []indexer.Document) GraphData {
 		}
 	}
 
-	var edges []GraphEdge
+	edgeMap := detectStructuralEdges(docs)
 	for i := 0; i < n; i++ {
 		for j := i + 1; j < n; j++ {
 			if norms[i] == 0 || norms[j] == 0 {
@@ -285,19 +285,34 @@ func buildKnowledgeGraph(docs []indexer.Document) GraphData {
 			}
 			sim := dot / (norms[i] * norms[j])
 			if sim >= 0.08 {
-				edges = append(edges, GraphEdge{
-					Source:     docs[i].ID,
-					Target:     docs[j].ID,
-					Weight:     math.Round(sim*100) / 100,
-					SharedTerm: bestTerm,
-				})
+				addStructuralEdge(edgeMap, docs[i].ID, docs[j].ID, math.Round(sim*100)/100, bestTerm)
 			}
 		}
 	}
 
-	sort.Slice(edges, func(i, j int) bool {
-		return edges[i].Weight > edges[j].Weight
+	candidates := make([]GraphEdge, 0, len(edgeMap))
+	for _, e := range edgeMap {
+		candidates = append(candidates, e)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].Weight != candidates[j].Weight {
+			return candidates[i].Weight > candidates[j].Weight
+		}
+		return candidates[i].Source < candidates[j].Source
 	})
+
+	// Keep the graph crisp on larger imported projects by capping auto-edges per node.
+	const maxEdgesPerNode = 6
+	degree := make(map[string]int, n)
+	edges := make([]GraphEdge, 0, len(candidates))
+	for _, e := range candidates {
+		if degree[e.Source] >= maxEdgesPerNode || degree[e.Target] >= maxEdgesPerNode {
+			continue
+		}
+		degree[e.Source]++
+		degree[e.Target]++
+		edges = append(edges, e)
+	}
 	return GraphData{Nodes: nodes, Edges: edges}
 }
 

@@ -141,3 +141,21 @@ func (v *FileVault) ResolvePath(id string) (VaultFile, string, bool) {
 	}
 	return vf, filepath.Join(v.dir, vf.Name), true
 }
+
+// Delete removes a file from the vault index and deletes the underlying file from disk.
+func (v *FileVault) Delete(id string) (VaultFile, bool, error) {
+	v.mu.Lock()
+	vf, ok := v.files[id]
+	if !ok {
+		v.mu.Unlock()
+		return VaultFile{}, false, nil
+	}
+	delete(v.files, id)
+	v.mu.Unlock()
+
+	err := os.Remove(filepath.Join(v.dir, vf.Name))
+	if os.IsNotExist(err) {
+		err = nil
+	}
+	return vf, true, err
+}

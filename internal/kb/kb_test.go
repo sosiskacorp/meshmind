@@ -1,6 +1,8 @@
 package kb
 
 import (
+	"archive/zip"
+	"bytes"
 	"path/filepath"
 	"testing"
 	"time"
@@ -125,5 +127,63 @@ func TestKBCreateEditDeleteEdgesAndP2PSync(t *testing.T) {
 	afterDel := mgrB.FilterMaterials(FilterParams{})
 	if len(afterDel) != 1 || afterDel[0].ID != m1.ID {
 		t.Fatalf("expected tombstone sync to leave only m1 on node B, got %+v", afterDel)
+	}
+}
+
+func TestImportProjectFilesAndZip(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.json"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	eng := search.NewEngine()
+	idx := indexer.New(filepath.Join(dir, "vault"), func(snap indexer.Snapshot) {
+		eng.Rebuild(snap)
+	})
+	_, _ = idx.ScanOnce()
+	mgr := NewManager(filepath.Join(dir, "vault"), st, idx)
+
+	// Build an in-memory zip containing Go code, Markdown referencing it, and ignored node_modules.
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	addZipFile := func(name, body string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create: %v", err)
+		}
+		_, _ = w.Write([]byte(body))
+	}
+	addZipFile("demo/service.go", "package demo\nfunc ComputeMeshHash(in string) string { return in }\n")
+	addZipFile("demo/main.go", "package main\nimport \"demo\"\nfunc run() { _ = ComputeMeshHash(\"ok\") }\n")
+	addZipFile("demo/README.md", "# Demo Project\nSee [Service](service.go) and main.go.\n")
+	addZipFile("demo/node_modules/ignored.js", "console.log('should skip');")
+	_ = zw.Close()
+
+	files, skipped, err := ExpandZipBytes(buf.Bytes())
+	if err != nil {
+		t.Fatalf("ExpandZipBytes: %v", err)
+	}
+	if skipped != 1 || len(files) != 3 {
+		t.Fatalf("expected 3 valid files and 1 skipped node_modules file, got len=%d skipped=%d", len(files), skipped)
+	}
+
+	res, err := mgr.ImportProject(ImportProjectReq{
+		ProjectName: "Demo Codebase",
+		Tags:        []string{"demo"},
+		AuthorID:    "u-artem",
+		AuthorName:  "Артём",
+		Files:       files,
+	})
+	if err != nil {
+		t.Fatalf("ImportProject: %v", err)
+	}
+	if res.ImportedFiles != 3 {
+		t.Fatalf("expected 3 imported files, got %d", res.ImportedFiles)
+	}
+
+	filtered := mgr.FilterMaterials(FilterParams{TopicID: res.TopicID})
+	gr := mgr.FilterGraph(eng.Graph(), filtered)
+	if len(gr.Nodes) != 3 || len(gr.Edges) < 2 {
+		t.Fatalf("expected 3 nodes and >=2 auto-linked edges, got nodes=%d edges=%d (%+v)", len(gr.Nodes), len(gr.Edges), gr.Edges)
 	}
 }

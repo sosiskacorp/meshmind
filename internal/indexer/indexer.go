@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
@@ -13,16 +14,105 @@ import (
 )
 
 var allowedExts = map[string]bool{
-	".md":   true,
-	".txt":  true,
-	".go":   true,
-	".ts":   true,
-	".tsx":  true,
-	".js":   true,
-	".py":   true,
-	".json": true,
-	".css":  true,
-	".html": true,
+	".md":       true,
+	".markdown": true,
+	".txt":      true,
+	".rst":      true,
+	".csv":      true,
+	".go":       true,
+	".ts":       true,
+	".tsx":      true,
+	".js":       true,
+	".jsx":      true,
+	".mjs":      true,
+	".cjs":      true,
+	".py":       true,
+	".rs":       true,
+	".java":     true,
+	".kt":       true,
+	".c":        true,
+	".h":        true,
+	".cpp":      true,
+	".hpp":      true,
+	".cc":       true,
+	".cs":       true,
+	".rb":       true,
+	".php":      true,
+	".swift":    true,
+	".dart":     true,
+	".lua":      true,
+	".sh":       true,
+	".bash":     true,
+	".ps1":      true,
+	".sql":      true,
+	".json":     true,
+	".yaml":     true,
+	".yml":      true,
+	".toml":     true,
+	".xml":      true,
+	".ini":      true,
+	".css":      true,
+	".scss":     true,
+	".html":     true,
+	".htm":      true,
+	".vue":      true,
+	".svelte":   true,
+	".graphql":  true,
+	".proto":    true,
+}
+
+var allowedBasenames = map[string]bool{
+	"dockerfile": true,
+	"makefile":   true,
+	"readme":     true,
+	"license":    true,
+	"go.mod":     true,
+}
+
+var ignoredDirs = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+	"dist":         true,
+	"build":        true,
+	"target":       true,
+	"vendor":       true,
+	".venv":        true,
+	"venv":         true,
+	"__pycache__":  true,
+	".next":        true,
+	".nuxt":        true,
+	".idea":        true,
+	".vscode":      true,
+	"bin":          true,
+	"obj":          true,
+	"coverage":     true,
+}
+
+// IsAllowedFile returns true when a filename matches a supported code, markup, or text format.
+func IsAllowedFile(filename string) bool {
+	base := strings.ToLower(filepath.Base(filename))
+	if allowedBasenames[base] {
+		return true
+	}
+	return allowedExts[strings.ToLower(filepath.Ext(base))]
+}
+
+// IsIgnoredDir returns true for VCS, dependency, build-output, and hidden directories.
+func IsIgnoredDir(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" || lower == "." || lower == ".." {
+		return false
+	}
+	return ignoredDirs[lower] || strings.HasPrefix(lower, ".")
+}
+
+// IsTextBytes returns true when raw content appears to be UTF-8/plain text without NUL bytes.
+func IsTextBytes(raw []byte) bool {
+	limit := len(raw)
+	if limit > 512 {
+		limit = 512
+	}
+	return bytes.IndexByte(raw[:limit], 0) < 0
 }
 
 // Chunk represents an indexed slice of a document with line bounds.
@@ -83,16 +173,12 @@ func (idx *Indexer) ScanOnce() (bool, error) {
 			return nil
 		}
 		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "dist" || strings.HasPrefix(name, ".") {
-				if path != idx.root {
-					return filepath.SkipDir
-				}
+			if path != idx.root && IsIgnoredDir(d.Name()) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
-		ext := strings.ToLower(filepath.Ext(d.Name()))
-		if !allowedExts[ext] {
+		if !IsAllowedFile(d.Name()) {
 			return nil
 		}
 		info, err := d.Info()
@@ -100,7 +186,7 @@ func (idx *Indexer) ScanOnce() (bool, error) {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
-		if err != nil {
+		if err != nil || !IsTextBytes(raw) {
 			return nil
 		}
 		rel, err := filepath.Rel(idx.root, path)
@@ -113,6 +199,7 @@ func (idx *Indexer) ScanOnce() (bool, error) {
 		docID := docIDFromPath(rel)
 		content := string(raw)
 
+		ext := strings.ToLower(filepath.Ext(d.Name()))
 		found[docID] = Document{
 			ID:        docID,
 			Name:      d.Name(),

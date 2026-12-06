@@ -130,15 +130,37 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, vf)
 }
 
-func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/api/files/")
-	vf, diskPath, ok := s.vault.ResolvePath(id)
-	if !ok {
-		http.Error(w, "file not found", http.StatusNotFound)
+func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/files/"), "/")
+	if id == "" {
+		http.Error(w, "missing file id", http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", vf.Name))
-	http.ServeFile(w, r, diskPath)
+
+	switch r.Method {
+	case http.MethodGet:
+		vf, diskPath, ok := s.vault.ResolvePath(id)
+		if !ok {
+			http.Error(w, "file not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", vf.Name))
+		http.ServeFile(w, r, diskPath)
+	case http.MethodDelete:
+		vf, ok, err := s.vault.Delete(id)
+		if !ok {
+			http.Error(w, "file not found", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.BroadcastEvent("file_deleted", map[string]string{"id": id, "name": vf.Name})
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleExportDB(w http.ResponseWriter, r *http.Request) {

@@ -543,6 +543,41 @@ export function uploadFile(file: File, uploader: string): Promise<VaultFile> {
   return requestJSON("/api/files/upload", { method: "POST", body: fd });
 }
 
+export const deleteFile = (id: string): Promise<{ deleted: boolean; id: string }> =>
+  sendJSON(`/api/files/${encodeURIComponent(id)}`, "DELETE");
+
+export interface ImportProjectResult {
+  projectName: string;
+  categoryId: string;
+  topicId: string;
+  importedFiles: number;
+  skippedFiles: number;
+  autoEdges: number;
+  files: string[];
+}
+
+export function importProject(payload: {
+  files: File[];
+  paths: string[];
+  projectName: string;
+  categoryId: string;
+  tags: string[];
+  authorId: string;
+  authorName: string;
+}): Promise<ImportProjectResult> {
+  const fd = new FormData();
+  fd.append("projectName", payload.projectName);
+  fd.append("categoryId", payload.categoryId);
+  fd.append("tags", payload.tags.join(","));
+  fd.append("authorId", payload.authorId);
+  fd.append("authorName", payload.authorName);
+  payload.files.forEach((file, idx) => {
+    fd.append("files", file);
+    fd.append("paths", payload.paths[idx] || file.name);
+  });
+  return requestJSON("/api/kb/import-project", { method: "POST", body: fd });
+}
+
 export const getChatHistory = (sessionId = "default"): Promise<ChatMessage[]> =>
   requestJSON(`/api/chat?sessionId=${encodeURIComponent(sessionId)}`);
 

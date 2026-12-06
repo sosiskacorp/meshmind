@@ -436,6 +436,8 @@ export default function App() {
         } else if (msg.type === "file_added") {
           setFiles((prev) => [msg.payload, ...prev.filter((f) => f.id !== msg.payload.id)]);
           notify("Новый файл в комнате", msg.payload.name);
+        } else if (msg.type === "file_deleted") {
+          setFiles((prev) => prev.filter((f) => f.id !== msg.payload?.id));
         } else if (msg.type === "peers_updated") {
           setPeers(msg.payload || []);
         } else if (msg.type === "sessions_updated") {
@@ -811,6 +813,7 @@ export default function App() {
               onSendChat={sendWsChat}
               onOpenSessions={() => setShowSessions(true)}
               onRefresh={loadAll}
+              onNotify={notify}
             />
           )}
 

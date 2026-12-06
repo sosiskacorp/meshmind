@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { Download, HardDriveUpload, Layers, MessageSquare, Send } from "lucide-react";
-import { ChatMessage, Peer, VaultFile, uploadFile } from "../api";
+import { Download, HardDriveUpload, Layers, MessageSquare, Send, Trash2 } from "lucide-react";
+import { ChatMessage, Peer, VaultFile, deleteFile, uploadFile } from "../api";
 
 interface Props {
   selfNode: Peer;
@@ -12,6 +12,7 @@ interface Props {
   onSendChat: (text: string) => void;
   onOpenSessions: () => void;
   onRefresh: () => void;
+  onNotify: (title: string, body: string) => void;
 }
 
 function formatSize(bytes: number): string {
@@ -29,11 +30,28 @@ export const RoomChatVault: React.FC<Props> = ({
   onlineCount,
   onSendChat,
   onOpenSessions,
-  onRefresh
+  onRefresh,
+  onNotify
 }) => {
   const [mobileView, setMobileView] = useState<"chat" | "files">("chat");
   const [chatText, setChatText] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDeleteFile = async (f: VaultFile) => {
+    setDeletingId(f.id);
+    try {
+      await deleteFile(f.id);
+      setConfirmDeleteId(null);
+      onRefresh();
+      onNotify("Хранилище файлов", `Файл «${f.name}» удалён`);
+    } catch {
+      onNotify("Ошибка удаления", `Не удалось удалить «${f.name}»`);
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const handleUpload = async (file: File | undefined) => {
     if (!file) return;
@@ -156,9 +174,42 @@ export const RoomChatVault: React.FC<Props> = ({
                     {formatSize(f.size)} · {f.uploadedBy} · {f.sha256.slice(0, 10)}
                   </div>
                 </div>
-                <a className="btn sm" href={`/api/files/${f.id}`}>
-                  <Download size={13} />
-                </a>
+                <div className="row-gap">
+                  <a className="btn sm" href={`/api/files/${f.id}`} title="Скачать файл">
+                    <Download size={13} />
+                  </a>
+                  {confirmDeleteId === f.id ? (
+                    <>
+                      <button
+                        className="btn-danger btn-xs"
+                        type="button"
+                        disabled={deletingId === f.id}
+                        onClick={() => handleDeleteFile(f)}
+                        title="Подтвердить удаление"
+                      >
+                        Да
+                      </button>
+                      <button
+                        className="btn btn-xs"
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        title="Отмена"
+                      >
+                        Нет
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="btn-danger btn-xs"
+                      type="button"
+                      onClick={() => setConfirmDeleteId(f.id)}
+                      title="Удалить файл из хранилища"
+                      aria-label={`Удалить ${f.name}`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

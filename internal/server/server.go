@@ -105,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/kb/topics", s.handleKBTopics)
 	mux.HandleFunc("/api/kb/materials", s.handleKBMaterials)
 	mux.HandleFunc("/api/kb/materials/", s.handleKBMaterialByID)
+	mux.HandleFunc("/api/kb/import-project", s.handleKBImportProject)
 	mux.HandleFunc("/api/kb/edges", s.handleKBEdges)
 	mux.HandleFunc("/api/kb/edges/", s.handleKBEdgeByID)
 
@@ -118,7 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/peers/connect", s.handlePeerConnect)
 	mux.HandleFunc("/api/files", s.handleFiles)
 	mux.HandleFunc("/api/files/upload", s.handleFileUpload)
-	mux.HandleFunc("/api/files/", s.handleFileDownload)
+	mux.HandleFunc("/api/files/", s.handleFileByID)
 
 	// AI, Streaming, Cancellation & Resource-Aware Model Switching
 	mux.HandleFunc("/api/ai/models", s.handleAIModels)

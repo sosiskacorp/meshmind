@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   ChevronRight,
   FolderPlus,
+  FolderUp,
   Link2,
   PanelRight,
   Plus,
@@ -30,6 +31,7 @@ import {
 import { GraphCanvas } from "./GraphCanvas";
 import { MaterialInspector } from "./MaterialInspector";
 import { EdgeCreateModal, MaterialEditorModal, TaxonomyModal } from "./KBModals";
+import { ProjectImportModal } from "./ProjectImportModal";
 
 interface Props {
   graph: GraphData;
@@ -67,6 +69,7 @@ export const KnowledgeGraph: React.FC<Props> = ({
   const [linkTargetId, setLinkTargetId] = useState<string | null>(null);
 
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [importModal, setImportModal] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"graph" | "list">("graph");
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
@@ -258,6 +261,16 @@ export const KnowledgeGraph: React.FC<Props> = ({
             <PanelRight size={14} />
           </button>
 
+          <button
+            className="btn sm desktop-only"
+            type="button"
+            onClick={() => setImportModal(true)}
+            title="Загрузить проект, папку, ZIP или набор файлов"
+          >
+            <FolderUp size={14} />
+            <span>Импорт</span>
+          </button>
+
           <button className="btn sm primary" type="button" onClick={() => setEditorMode("create")}>
             <Plus size={14} />
             <span className="btn-label-desktop">Новый материал</span>
@@ -373,6 +386,10 @@ export const KnowledgeGraph: React.FC<Props> = ({
               >
                 <Link2 size={14} />
                 {linkMode ? "Отм. связь" : "Режим связи"}
+              </button>
+              <button className="btn sm" type="button" onClick={() => setImportModal(true)}>
+                <FolderUp size={14} />
+                Импорт проекта / файлов
               </button>
               <button className="btn sm" type="button" onClick={() => setTaxModal(true)}>
                 <FolderPlus size={14} />
@@ -581,6 +598,22 @@ export const KnowledgeGraph: React.FC<Props> = ({
             setLinkSourceId(null);
             setLinkTargetId(null);
           }}
+        />
+      )}
+
+      {importModal && (
+        <ProjectImportModal
+          categories={taxonomy.categories}
+          userId={userId}
+          userName={userName}
+          onImported={(res, focusGraph) => {
+            onReloadKB();
+            if (focusGraph) {
+              onFiltersChange({ topicId: res.topicId });
+            }
+          }}
+          onNotify={onNotify}
+          onClose={() => setImportModal(false)}
         />
       )}
     </div>
