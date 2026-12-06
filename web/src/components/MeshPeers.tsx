@@ -313,7 +313,7 @@ export const MeshPeers: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="card chat-box" style={{ height: "100%", minHeight: 560 }}>
+      <div className="card chat-box mesh-chat-box">
         <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
           <MessageSquare size={16} color="var(--accent-2)" />
           P2P-чат комнаты (сохраняется в БД)

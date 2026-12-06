@@ -230,10 +230,9 @@ export const RagChat: React.FC<Props> = ({
             <Cpu size={16} color="var(--accent-2)" />
             Общий AI RAG Чат
           </h3>
-          <div className="row-gap" style={{ flexWrap: "wrap" }}>
+          <div className="row-gap wrap">
             <select
-              className="select"
-              style={{ width: "auto" }}
+              className="select ai-select"
               value={targetPeer}
               onChange={(e) => {
                 const nextPeer = e.target.value;
@@ -254,8 +253,7 @@ export const RagChat: React.FC<Props> = ({
               ))}
             </select>
             <select
-              className="select"
-              style={{ width: "auto" }}
+              className="select ai-select"
               value={selectedModel || availableModels[0] || ""}
               onChange={(e) => triggerGlobalSwitch(targetPeer, e.target.value, activeProfile)}
               aria-label="Модель LLM"

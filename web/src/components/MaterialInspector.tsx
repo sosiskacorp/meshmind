@@ -205,10 +205,10 @@ export const MaterialInspector: React.FC<Props> = ({
         </div>
 
         {otherMaterials.length > 0 && (
-          <div className="row-gap" style={{ marginTop: 2 }}>
+          <div className="row-gap wrap" style={{ marginTop: 2 }}>
             <select
               className="select"
-              style={{ flex: 1, fontSize: 12, padding: "6px 8px" }}
+              style={{ flex: "1 1 130px", minWidth: 0, fontSize: 12, padding: "6px 8px" }}
               value={quickTargetId || otherMaterials[0].id}
               onChange={(e) => setQuickTargetId(e.target.value)}
               aria-label="Целевой узел для связи"
@@ -221,7 +221,7 @@ export const MaterialInspector: React.FC<Props> = ({
             </select>
             <input
               className="input"
-              style={{ width: 110, fontSize: 12, padding: "6px 8px" }}
+              style={{ flex: "0 1 115px", minWidth: 90, fontSize: 12, padding: "6px 8px" }}
               value={quickEdgeLabel}
               onChange={(e) => setQuickEdgeLabel(e.target.value)}
               placeholder="тип связи"

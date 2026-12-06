@@ -33,12 +33,30 @@ export const GraphCanvas: React.FC<Props> = ({
   const simNodesRef = useRef<SimNode[]>([]);
   const dragIdxRef = useRef<number>(-1);
   const [hoverId, setHoverId] = useState<string | null>(null);
+  const [canvasSize, setCanvasSize] = useState({ width: 620, height: 530 });
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = canvas.clientWidth || 620;
-    const height = 530;
+    const syncSize = () => {
+      const w = canvas.clientWidth || 620;
+      const h = canvas.clientHeight || 530;
+      setCanvasSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    syncSize();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(syncSize);
+      ro.observe(canvas);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", syncSize);
+    return () => window.removeEventListener("resize", syncSize);
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const { width, height } = canvasSize;
     const dpr = window.devicePixelRatio || 1;
     canvas.width = width * dpr;
     canvas.height = height * dpr;
@@ -247,7 +265,7 @@ export const GraphCanvas: React.FC<Props> = ({
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [graph, hoverId, selectedId, theme, linkMode, linkSourceId]);
+  }, [graph, hoverId, selectedId, theme, linkMode, linkSourceId, canvasSize]);
 
   const hitTest = (clientX: number, clientY: number): number => {
     const canvas = canvasRef.current;
@@ -255,15 +273,15 @@ export const GraphCanvas: React.FC<Props> = ({
     const rect = canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    return simNodesRef.current.findIndex((n) => Math.hypot(n.x - x, n.y - y) <= 26);
+    return simNodesRef.current.findIndex((n) => Math.hypot(n.x - x, n.y - y) <= 28);
   };
 
   return (
     <div className="graph-canvas-wrap">
       <canvas
         ref={canvasRef}
-        style={{ cursor: linkMode ? "crosshair" : "grab" }}
-        onMouseDown={(e) => {
+        style={{ cursor: linkMode ? "crosshair" : "grab", touchAction: "none" }}
+        onPointerDown={(e) => {
           const idx = hitTest(e.clientX, e.clientY);
           if (idx < 0) return;
           const clickedId = simNodesRef.current[idx].id;
@@ -272,12 +290,17 @@ export const GraphCanvas: React.FC<Props> = ({
             return;
           }
           dragIdxRef.current = idx;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore synthetic pointer events in tests
+          }
           onSelectNode(clickedId);
         }}
         onDoubleClick={(e) => {
           if (hitTest(e.clientX, e.clientY) < 0) onDoubleClickEmpty();
         }}
-        onMouseMove={(e) => {
+        onPointerMove={(e) => {
           const canvas = canvasRef.current;
           if (!canvas) return;
           if (dragIdxRef.current >= 0) {
@@ -286,15 +309,19 @@ export const GraphCanvas: React.FC<Props> = ({
             simNodesRef.current[dragIdxRef.current].y = e.clientY - rect.top;
             return;
           }
-          const idx = hitTest(e.clientX, e.clientY);
-          setHoverId(idx >= 0 ? simNodesRef.current[idx].id : null);
+          if (e.pointerType !== "touch") {
+            const idx = hitTest(e.clientX, e.clientY);
+            setHoverId(idx >= 0 ? simNodesRef.current[idx].id : null);
+          }
         }}
-        onMouseUp={() => {
+        onPointerUp={() => {
           dragIdxRef.current = -1;
         }}
-        onMouseLeave={() => {
+        onPointerCancel={() => {
           dragIdxRef.current = -1;
-          setHoverId(null);
+        }}
+        onPointerLeave={() => {
+          if (dragIdxRef.current < 0) setHoverId(null);
         }}
       />
       <div className="graph-legend">
