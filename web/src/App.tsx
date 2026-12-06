@@ -12,6 +12,7 @@ import {
   Search,
   Share2,
   Shield,
+  SlidersHorizontal,
   User,
   UserPlus
 } from "lucide-react";
@@ -58,6 +59,7 @@ import { BackupModal } from "./components/BackupModal";
 import { ConnectWizardModal } from "./components/ConnectWizardModal";
 import { HelpCenterModal } from "./components/HelpCenterModal";
 import { SessionManagerModal } from "./components/SessionManagerModal";
+import { MobileSettingsSheet } from "./components/MobileSettingsSheet";
 
 type TabId = "graph" | "rag" | "mesh";
 type ThemeId = "midnight" | "nord" | "mocha" | "daylight";
@@ -189,6 +191,7 @@ export default function App() {
   const activeSessionRef = useRef(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const [showSessions, setShowSessions] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [pendingPinSessionId, setPendingPinSessionId] = useState("");
   const [unreadBySession, setUnreadBySession] = useState<Record<string, number>>({});
 
@@ -573,38 +576,30 @@ export default function App() {
     setTimeout(() => setCopiedKey(""), 1600);
   };
 
+  const toggleSoundNotifications = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    if (next && "Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
           <div className="brand-icon">
-            <Share2 size={20} />
+            <Share2 size={18} />
           </div>
           <div>
-            <div className="brand-title">
-              MeshMind
-              <span className="pill blue" style={{ padding: "2px 8px", fontSize: 11 }}>
-                v4 · Граф CRUD + P2P + AI
-              </span>
-            </div>
-            <div className="brand-sub">
-              Кроссплатформенная база знаний, 1-клик подключение и оптимизация VRAM
+            <div className="brand-title">MeshMind</div>
+            <div className="brand-sub desktop-only">
+              Локальная P2P-база знаний, граф связей и общий AI
             </div>
           </div>
         </div>
 
         <div className="status-pills">
-          <label className="pill" title="Ваш никнейм отображается в базе знаний, чате и при запросах к ИИ">
-            <User size={13} color="var(--accent)" />
-            <input
-              className="name-pill-input"
-              value={profile?.nickname || ""}
-              onChange={(e) => saveProfileNickname(e.target.value)}
-              placeholder="Никнейм"
-              aria-label="Ваш никнейм"
-            />
-          </label>
-
           <button
             className="btn sm session-pill-btn"
             type="button"
@@ -616,12 +611,23 @@ export default function App() {
             <span className="session-online-badge">{onlineCount}</span>
           </button>
 
-          <span className="pill">
+          <label className="pill desktop-only" title="Ваш никнейм отображается в базе знаний, чате и при запросах к ИИ">
+            <User size={13} color="var(--accent)" />
+            <input
+              className="name-pill-input"
+              value={profile?.nickname || ""}
+              onChange={(e) => saveProfileNickname(e.target.value)}
+              placeholder="Никнейм"
+              aria-label="Ваш никнейм"
+            />
+          </label>
+
+          <span className="pill desktop-only">
             <Shield size={13} color="var(--green)" />
             {status?.node.fingerprint || "..."}
           </span>
 
-          <span className={`pill ${modelStatus.busy ? "amber" : models.length > 0 ? "green" : ""}`}>
+          <span className={`pill desktop-only ${modelStatus.busy ? "amber" : models.length > 0 ? "green" : ""}`}>
             <span className={`pulse-dot ${modelStatus.busy ? "busy" : ""}`} />
             <Cpu size={13} />
             {modelStatus.busy
@@ -631,7 +637,7 @@ export default function App() {
                 : "Ollama: Fallback"}
           </span>
 
-          <label className="pill" style={{ gap: 4, padding: "2px 8px" }}>
+          <label className="pill desktop-only" style={{ gap: 4, padding: "2px 8px" }}>
             <Palette size={13} color="var(--accent)" />
             <select
               className="theme-select"
@@ -648,33 +654,37 @@ export default function App() {
           </label>
 
           <button
-            className="btn sm"
+            className="btn sm desktop-only"
             type="button"
-            onClick={() => {
-              const next = !soundEnabled;
-              setSoundEnabled(next);
-              if (next && "Notification" in window && Notification.permission === "default") {
-                Notification.requestPermission().catch(() => {});
-              }
-            }}
+            onClick={toggleSoundNotifications}
             title="Звук и системные уведомления"
           >
             {soundEnabled ? <Bell size={14} color="var(--green)" /> : <BellOff size={14} />}
           </button>
 
-          <button className="btn sm" type="button" onClick={() => setShowBackup(true)}>
+          <button className="btn sm desktop-only" type="button" onClick={() => setShowBackup(true)}>
             <Archive size={14} />
             Бэкап
           </button>
 
-          <button className="btn sm" type="button" onClick={() => setShowGuide(true)}>
+          <button className="btn sm desktop-only" type="button" onClick={() => setShowGuide(true)}>
             <BookOpen size={14} />
             Инструкции
           </button>
 
-          <button className="btn primary sm" type="button" onClick={() => setShowWizard(true)}>
+          <button className="btn primary sm" type="button" onClick={() => setShowWizard(true)} title="Подключить друга">
             <UserPlus size={14} />
-            Подключить друга
+            <span className="btn-label-desktop">Подключить друга</span>
+          </button>
+
+          <button
+            className="btn sm mobile-only"
+            type="button"
+            onClick={() => setShowMobileMenu(true)}
+            aria-label="Меню и настройки"
+            title="Меню и настройки"
+          >
+            <SlidersHorizontal size={15} />
           </button>
         </div>
       </header>
@@ -685,16 +695,18 @@ export default function App() {
           type="button"
           onClick={() => handleTabSwitch("graph")}
         >
-          <Share2 size={15} />
-          База знаний и Граф ({materials.length})
+          <Share2 size={14} />
+          <span className="tab-label-full">База знаний и Граф ({materials.length})</span>
+          <span className="tab-label-short">Граф ({materials.length})</span>
         </button>
         <button
           className={`tab-btn ${tab === "rag" ? "active" : ""}`}
           type="button"
           onClick={() => handleTabSwitch("rag")}
         >
-          <Search size={15} />
-          Поиск и AI RAG
+          <Search size={14} />
+          <span className="tab-label-full">Поиск и AI RAG</span>
+          <span className="tab-label-short">AI RAG</span>
           {unreadRag > 0 && <span className="unread-badge">{unreadRag}</span>}
         </button>
         <button
@@ -702,8 +714,9 @@ export default function App() {
           type="button"
           onClick={() => handleTabSwitch("mesh")}
         >
-          <Network size={15} />
-          Сеть (LAN / WAN), Чат и Файлы ({peers.length + 1})
+          <Network size={14} />
+          <span className="tab-label-full">Сеть (LAN / WAN), Чат и Файлы ({peers.length + 1})</span>
+          <span className="tab-label-short">Сеть ({peers.length + 1})</span>
           {unreadMesh > 0 && <span className="unread-badge">{unreadMesh}</span>}
         </button>
       </nav>
@@ -827,6 +840,28 @@ export default function App() {
           copiedKey={copiedKey}
           onCopy={handleCopyText}
           onClose={() => setShowGuide(false)}
+        />
+      )}
+
+      {showMobileMenu && (
+        <MobileSettingsSheet
+          nickname={profile?.nickname || ""}
+          fingerprint={status?.node.fingerprint || ""}
+          modelStatus={modelStatus}
+          modelsCount={models.length}
+          theme={theme}
+          themes={THEMES}
+          soundEnabled={soundEnabled}
+          activeSessionName={activeSessionName}
+          onlineCount={onlineCount}
+          onChangeNickname={saveProfileNickname}
+          onChangeTheme={(id) => setTheme(id as ThemeId)}
+          onToggleSound={toggleSoundNotifications}
+          onOpenSessions={() => setShowSessions(true)}
+          onOpenWizard={() => setShowWizard(true)}
+          onOpenBackup={() => setShowBackup(true)}
+          onOpenGuide={() => setShowGuide(true)}
+          onClose={() => setShowMobileMenu(false)}
         />
       )}
 
