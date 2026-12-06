@@ -130,7 +130,22 @@ func main() {
 		}
 	})
 
-	srv = server.New(*port, absVault, id, st, kbMgr, disc, idx, searchEng, ollamaClient, tracker, resMgr, tun, fileVault, absWeb)
+	srv = server.New(server.Config{
+		Port:      *port,
+		VaultDir:  absVault,
+		Identity:  id,
+		Store:     st,
+		KB:        kbMgr,
+		Discovery: disc,
+		Indexer:   idx,
+		Search:    searchEng,
+		Ollama:    ollamaClient,
+		Tracker:   tracker,
+		Resources: resMgr,
+		Tunnel:    tun,
+		Vault:     fileVault,
+		WebDir:    absWeb,
+	})
 
 	stopCh := make(chan struct{})
 	idx.StartWatcher(3*time.Second, stopCh)

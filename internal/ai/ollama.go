@@ -348,21 +348,8 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 
 		if err != nil {
-			var fb strings.Builder
-			fmt.Fprintf(&fb, "Ошибка Ollama (%s): %v.\n\nНиже найдены релевантные фрагменты по базе знаний:\n\n", model, err)
-			for i, c := range citations {
-				if i >= 3 {
-					break
-				}
-				fmt.Fprintf(&fb, "[%d] %s (стр. %d–%d): %s\n\n", i+1, c.RelPath, c.StartLine, c.EndLine, c.Snippet)
-			}
-			return AskResponse{
-				RequestID: requestID,
-				Answer:    strings.TrimSpace(fb.String()),
-				Provider:  "Локальная Ollama (Ошибка + Fallback)",
-				Model:     model,
-				Citations: citations,
-			}
+			intro := fmt.Sprintf("Ошибка Ollama (%s): %v.\n\nНиже найдены релевантные фрагменты по базе знаний:\n\n", model, err)
+			return buildExtractiveFallback(requestID, model, "Локальная Ollama (Ошибка + Fallback)", intro, citations)
 		}
 	}
 
@@ -377,8 +364,18 @@ func (o *OllamaClient) AnswerWithRAG(
 		}
 	}
 
+	return buildExtractiveFallback(
+		requestID,
+		"BM25 + Vector",
+		"Локальный Hybrid Search (Fallback)",
+		"Локальная модель не выбрана, показана точная экстрактивная выжимка по гибридному поиску (BM25 + Vector RRF):\n\n",
+		citations,
+	)
+}
+
+func buildExtractiveFallback(requestID, model, provider, intro string, citations []store.Citation) AskResponse {
 	var fb strings.Builder
-	fb.WriteString("Локальная модель не выбрана, показана точная экстрактивная выжимка по гибридному поиску (BM25 + Vector RRF):\n\n")
+	fb.WriteString(intro)
 	for i, c := range citations {
 		if i >= 3 {
 			break
@@ -388,8 +385,8 @@ func (o *OllamaClient) AnswerWithRAG(
 	return AskResponse{
 		RequestID: requestID,
 		Answer:    strings.TrimSpace(fb.String()),
-		Provider:  "Локальный Hybrid Search (Fallback)",
-		Model:     "BM25 + Vector",
+		Provider:  provider,
+		Model:     model,
 		Citations: citations,
 	}
 }

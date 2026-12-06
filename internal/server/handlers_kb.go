@@ -1,0 +1,343 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"meshmind/internal/discovery"
+	"meshmind/internal/kb"
+	"meshmind/internal/search"
+)
+
+func parseFilterParams(r *http.Request) kb.FilterParams {
+	q := r.URL.Query()
+	var tags []string
+	if rawTags := strings.TrimSpace(q.Get("tags")); rawTags != "" {
+		for _, t := range strings.Split(rawTags, ",") {
+			if c := strings.TrimSpace(t); c != "" {
+				tags = append(tags, c)
+			}
+		}
+	}
+	return kb.FilterParams{
+		Query:      strings.TrimSpace(q.Get("q")),
+		CategoryID: strings.TrimSpace(q.Get("categoryId")),
+		TopicID:    strings.TrimSpace(q.Get("topicId")),
+		AuthorID:   strings.TrimSpace(q.Get("authorId")),
+		Tags:       tags,
+		DateFrom:   strings.TrimSpace(q.Get("dateFrom")),
+		DateTo:     strings.TrimSpace(q.Get("dateTo")),
+	}
+}
+
+func (s *Server) handleDocs(w http.ResponseWriter, r *http.Request) {
+	snap := s.indexer.Snapshot()
+	type docSummary struct {
+		ID        string    `json:"id"`
+		Name      string    `json:"name"`
+		RelPath   string    `json:"relPath"`
+		Ext       string    `json:"ext"`
+		WordCount int       `json:"wordCount"`
+		UpdatedAt time.Time `json:"updatedAt"`
+	}
+	out := make([]docSummary, 0, len(snap.Docs))
+	for _, d := range snap.Docs {
+		out = append(out, docSummary{
+			ID:        d.ID,
+			Name:      d.Name,
+			RelPath:   d.RelPath,
+			Ext:       d.Ext,
+			WordCount: d.WordCount,
+			UpdatedAt: d.UpdatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDocByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/docs/")
+	if mat, ok := s.kb.GetMaterial(id); ok {
+		writeJSON(w, http.StatusOK, mat)
+		return
+	}
+	doc, ok := s.indexer.GetDocument(id)
+	if !ok {
+		http.Error(w, "document not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	hits := s.search.Search(q, 10)
+	if hits == nil {
+		hits = []search.SearchHit{}
+	}
+	writeJSON(w, http.StatusOK, hits)
+}
+
+func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
+	filtered := s.kb.FilterMaterials(parseFilterParams(r))
+	writeJSON(w, http.StatusOK, s.kb.FilterGraph(s.search.Graph(), filtered))
+}
+
+func (s *Server) handleKBTaxonomy(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.kb.Taxonomy())
+}
+
+func (s *Server) handleKBCategories(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	cat, err := s.kb.CreateCategory(req.Name, req.Color)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.BroadcastEvent("kb_updated", map[string]string{"kind": "category", "id": cat.ID})
+	go s.pushBundleToPeers()
+	writeJSON(w, http.StatusOK, cat)
+}
+
+func (s *Server) handleKBTopics(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req struct {
+		Name       string `json:"name"`
+		CategoryID string `json:"categoryId"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	top, err := s.kb.CreateTopic(req.Name, req.CategoryID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.BroadcastEvent("kb_updated", map[string]string{"kind": "topic", "id": top.ID})
+	go s.pushBundleToPeers()
+	writeJSON(w, http.StatusOK, top)
+}
+
+func (s *Server) handleKBMaterials(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		list := s.kb.FilterMaterials(parseFilterParams(r))
+		if list == nil {
+			list = []kb.MaterialView{}
+		}
+		writeJSON(w, http.StatusOK, list)
+	case http.MethodPost:
+		var req kb.CreateMaterialReq
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		mat, err := s.kb.CreateMaterial(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{
+			"kind":   "material_created",
+			"id":     mat.ID,
+			"title":  mat.Title,
+			"author": mat.AuthorName,
+		})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, mat)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleKBMaterialByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/kb/materials/")
+	switch r.Method {
+	case http.MethodGet:
+		mat, ok := s.kb.GetMaterial(id)
+		if !ok {
+			http.Error(w, "material not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, mat)
+	case http.MethodPut:
+		var req kb.UpdateMaterialReq
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		mat, err := s.kb.UpdateMaterial(id, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{
+			"kind":   "material_updated",
+			"id":     mat.ID,
+			"title":  mat.Title,
+			"editor": mat.LastEditorName,
+		})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, mat)
+	case http.MethodDelete:
+		if err := s.kb.DeleteMaterial(id); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "material_deleted", "id": id})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleKBEdges(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodPost:
+		var req struct {
+			Source  string `json:"source"`
+			Target  string `json:"target"`
+			Label   string `json:"label"`
+			Creator string `json:"creator"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		edge, err := s.kb.CreateEdge(req.Source, req.Target, req.Label, req.Creator)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_created", "id": edge.ID})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, edge)
+	case http.MethodDelete:
+		q := r.URL.Query()
+		if err := s.kb.DeleteEdge(q.Get("id"), q.Get("source"), q.Get("target")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_deleted"})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleKBEdgeByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/kb/edges/")
+	switch r.Method {
+	case http.MethodPut:
+		var req struct {
+			Label string `json:"label"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		edge, err := s.kb.UpdateEdge(id, req.Label)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_updated", "id": edge.ID})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, edge)
+	case http.MethodDelete:
+		q := r.URL.Query()
+		if err := s.kb.DeleteEdge(id, q.Get("source"), q.Get("target")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.BroadcastEvent("kb_updated", map[string]string{"kind": "edge_deleted", "id": id})
+		go s.pushBundleToPeers()
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleSyncBundle(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.kb.BuildSyncBundle(s.discovery.Self().ID))
+}
+
+func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var bundle kb.SyncBundle
+	if !decodeJSON(w, r, &bundle) {
+		return
+	}
+	merged, err := s.kb.MergeSyncBundle(bundle)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if merged > 0 {
+		s.BroadcastEvent("kb_updated", map[string]any{"kind": "sync", "merged": merged})
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"merged": merged})
+}
+
+func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"merged": s.pullAndPushAllPeers()})
+}
+
+func (s *Server) pushBundleToPeers() {
+	peers := s.discovery.Peers()
+	if len(peers) == 0 {
+		return
+	}
+	raw, err := json.Marshal(s.kb.BuildSyncBundle(s.discovery.Self().ID))
+	if err != nil {
+		return
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	for _, p := range peers {
+		u := discovery.ResolvePeerURL(p) + "/api/sync/push"
+		if resp, err := client.Post(u, "application/json", bytes.NewReader(raw)); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+}
+
+func (s *Server) pullAndPushAllPeers() int {
+	peers := s.discovery.Peers()
+	client := &http.Client{Timeout: 4 * time.Second}
+	totalMerged := 0
+	for _, p := range peers {
+		base := discovery.ResolvePeerURL(p)
+		resp, err := client.Get(base + "/api/sync/bundle")
+		if err != nil {
+			continue
+		}
+		var bundle kb.SyncBundle
+		if json.NewDecoder(resp.Body).Decode(&bundle) == nil {
+			if n, mErr := s.kb.MergeSyncBundle(bundle); mErr == nil {
+				totalMerged += n
+			}
+		}
+		_ = resp.Body.Close()
+	}
+	s.pushBundleToPeers()
+	if totalMerged > 0 {
+		s.BroadcastEvent("kb_updated", map[string]any{"kind": "sync", "merged": totalMerged})
+	}
+	return totalMerged
+}

@@ -4,10 +4,7 @@ import {
   Bell,
   BellOff,
   BookOpen,
-  Check,
-  Copy,
   Cpu,
-  Download,
   Network,
   Palette,
   Search,
@@ -42,14 +39,16 @@ import {
   getPeers,
   getStatus,
   getTaxonomy,
-  importBackupDB,
-  startTunnel,
   switchAIModel,
   unloadAIModels
 } from "./api";
 import { KnowledgeGraph } from "./components/KnowledgeGraph";
 import { RagChat } from "./components/RagChat";
 import { MeshPeers } from "./components/MeshPeers";
+import { OnboardingModal } from "./components/OnboardingModal";
+import { BackupModal } from "./components/BackupModal";
+import { ConnectWizardModal } from "./components/ConnectWizardModal";
+import { HelpCenterModal } from "./components/HelpCenterModal";
 
 type TabId = "graph" | "rag" | "mesh";
 type ThemeId = "midnight" | "nord" | "mocha" | "daylight";
@@ -116,7 +115,6 @@ export default function App() {
   });
 
   const [profile, setProfile] = useState<UserProfile | null>(() => loadSavedProfile());
-  const [nickInput, setNickInput] = useState("");
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [unreadRag, setUnreadRag] = useState(0);
@@ -162,16 +160,9 @@ export default function App() {
   const [chatLog, setChatLog] = useState<ChatMessage[]>([]);
 
   const [showWizard, setShowWizard] = useState(false);
-  const [wizardTab, setWizardTab] = useState<"invite" | "join">("invite");
-  const [joinCode, setJoinCode] = useState("");
-  const [joinBusy, setJoinBusy] = useState(false);
-  const [joinStatus, setJoinStatus] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
-
   const [showGuide, setShowGuide] = useState(false);
-  const [guideSection, setGuideSection] = useState<"start" | "graph" | "ai" | "wan" | "backup">("start");
   const [showBackup, setShowBackup] = useState(false);
-  const [backupMsg, setBackupMsg] = useState("");
   const [ragPrompt, setRagPrompt] = useState<string | undefined>(undefined);
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -376,20 +367,6 @@ export default function App() {
     if (next === "mesh") setUnreadMesh(0);
   };
 
-  const handleImportBackup = async (file: File | undefined) => {
-    if (!file) return;
-    setBackupMsg("Восстановление...");
-    try {
-      const txt = await file.text();
-      const res = await importBackupDB(txt);
-      await loadAll();
-      setBackupMsg(`Восстановлено документов: ${res.documents}`);
-      notify("Бэкап восстановлен", `Импортировано документов: ${res.documents}`);
-    } catch (err) {
-      setBackupMsg(err instanceof Error ? err.message : "Ошибка импорта");
-    }
-  };
-
   const handleSwitchModel = async (peerId: string, model: string, prof: string) => {
     const rt = await switchAIModel(peerId, model, prof, effectiveName);
     setModelRuntime(rt);
@@ -406,26 +383,6 @@ export default function App() {
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(""), 1600);
   };
-
-  const handleJoinByCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!joinCode.trim()) return;
-    setJoinBusy(true);
-    setJoinStatus("");
-    try {
-      const p = await connectPeer(joinCode.trim());
-      setJoinCode("");
-      setJoinStatus(`Подключено: ${p.name} (${p.baseUrl || `${p.ip}:${p.port}`})`);
-      notify("Подключение успешно", `Узел «${p.name}» синхронизирован`);
-      await loadAll();
-    } catch (err) {
-      setJoinStatus(err instanceof Error ? `Ошибка: ${err.message}` : "Не удалось подключиться");
-    } finally {
-      setJoinBusy(false);
-    }
-  };
-
-  const hasRemoteUrl = Boolean(tunnel.publicUrl || tunnel.vpnUrl);
 
   return (
     <div className="app-shell">
@@ -603,412 +560,44 @@ export default function App() {
         />
       )}
 
-      {/* First-Launch Nickname Onboarding Modal */}
       {!profile && (
-        <div className="modal-backdrop">
-          <form
-            className="modal-card narrow"
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveProfileNickname(nickInput || status?.node.name || "Разработчик");
-            }}
-          >
-            <h3 style={{ margin: 0 }}>Добро пожаловать в MeshMind</h3>
-            <div style={{ fontSize: 13, color: "var(--muted)" }}>
-              Укажите ваш никнейм — он автоматически привяжется к создаваемым материалам, сообщениям чата и запросам к ИИ.
-            </div>
-            <input
-              className="input"
-              autoFocus
-              required
-              value={nickInput}
-              onChange={(e) => setNickInput(e.target.value)}
-              placeholder="Например: Санёк или Семён"
-            />
-            <button className="btn primary" type="submit" style={{ width: "100%" }}>
-              Войти в MeshMind
-            </button>
-          </form>
-        </div>
+        <OnboardingModal
+          defaultName={status?.node.name}
+          onSave={saveProfileNickname}
+        />
       )}
 
-      {/* 2-Tab Connect Wizard Modal */}
       {showWizard && (
-        <div className="modal-backdrop" onClick={() => setShowWizard(false)}>
-          <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0 }}>Подключить друга за 10 секунд</h3>
-              <button className="btn sm" type="button" onClick={() => setShowWizard(false)}>
-                Закрыть
-              </button>
-            </div>
-
-            <div className="wizard-tabs">
-              <button
-                type="button"
-                className={`wizard-tab ${wizardTab === "invite" ? "active" : ""}`}
-                onClick={() => setWizardTab("invite")}
-              >
-                1. Я хочу пригласить к себе
-              </button>
-              <button
-                type="button"
-                className={`wizard-tab ${wizardTab === "join" ? "active" : ""}`}
-                onClick={() => setWizardTab("join")}
-              >
-                2. У меня есть код / ссылка
-              </button>
-            </div>
-
-            {wizardTab === "invite" ? (
-              <div className="invite-grid">
-                <div className="invite-card">
-                  <strong>Вариант А: В одном Wi-Fi / Локальной сети</strong>
-                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
-                    Отсканируйте QR-код с телефона или откройте эту ссылку на соседнем ноутбуке:
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "center" }}>
-                    <img className="qr-img" src="/api/qr.png" alt="LAN QR код MeshMind" />
-                  </div>
-                  <div className="code-block">
-                    <span>{connectInfo?.lanUrl || status?.lanUrl}</span>
-                    <button
-                      className="btn btn-xs"
-                      type="button"
-                      onClick={() => handleCopyText("lan", connectInfo?.lanUrl || status?.lanUrl || "")}
-                    >
-                      {copiedKey === "lan" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="invite-card">
-                  <strong>Вариант Б: Через Интернет (разные Wi-Fi / города)</strong>
-                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
-                    Бесплатно и без регистрации: MeshMind сам скачает Cloudflare Quick Tunnel в{" "}
-                    <code>./data/bin</code> и выдаст короткий код-приглашение.
-                  </div>
-
-                  {!tunnel.active ? (
-                    <button
-                      className="btn primary"
-                      type="button"
-                      disabled={tunnel.state === "downloading" || tunnel.state === "starting"}
-                      onClick={() => startTunnel(true)}
-                    >
-                      {tunnel.state === "downloading"
-                        ? `Скачивание cloudflared (${tunnel.progressPct}%)...`
-                        : tunnel.state === "starting"
-                          ? "Запуск туннеля..."
-                          : "Включить интернет-доступ (1 клик · 0 ₽)"}
-                    </button>
-                  ) : (
-                    <div style={{ display: "flex", justifyContent: "center" }}>
-                      <img className="qr-img" src="/api/qr.png?mode=public" alt="WAN QR код MeshMind" />
-                    </div>
-                  )}
-
-                  {(tunnel.state === "downloading" || tunnel.state === "starting") && (
-                    <div className="progress-track">
-                      <div className="progress-fill" style={{ width: `${Math.max(12, tunnel.progressPct)}%` }} />
-                    </div>
-                  )}
-
-                  {connectInfo?.inviteCode && (
-                    <div className="invite-code-box">
-                      <span>{connectInfo.inviteCode}</span>
-                      <button
-                        className="btn btn-xs"
-                        type="button"
-                        onClick={() => handleCopyText("code", connectInfo.inviteCode)}
-                      >
-                        {copiedKey === "code" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
-                      </button>
-                    </div>
-                  )}
-
-                  {connectInfo?.inviteLink && (
-                    <div className="code-block">
-                      <span>{connectInfo.inviteLink}</span>
-                      <button
-                        className="btn btn-xs"
-                        type="button"
-                        onClick={() => handleCopyText("invlink", connectInfo.inviteLink)}
-                      >
-                        {copiedKey === "invlink" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
-                      </button>
-                    </div>
-                  )}
-                  {tunnel.error && <div style={{ color: "var(--amber)", fontSize: 12 }}>{tunnel.error}</div>}
-                </div>
-              </div>
-            ) : (
-              <form className="invite-card" onSubmit={handleJoinByCode}>
-                <strong>Вставьте код-приглашение (MESH-...) или любую ссылку от друга</strong>
-                <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
-                  Поддерживаются коды <code>MESH-...</code>, ссылки <code>?peer=...</code>, Cloudflare{" "}
-                  <code>https://...trycloudflare.com</code> и локальные адреса <code>192.168.1.42:8765</code>.
-                </div>
-                <input
-                  className="input"
-                  autoFocus
-                  value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value)}
-                  placeholder="MESH-... или https://...trycloudflare.com или 192.168.1.42:8765"
-                />
-                <div className="row-gap">
-                  <button className="btn primary" type="submit" disabled={joinBusy}>
-                    {joinBusy ? "Подключение..." : "Подключиться и синхронизировать"}
-                  </button>
-                  {joinStatus && <span className="mono">{joinStatus}</span>}
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
+        <ConnectWizardModal
+          lanUrl={status?.lanUrl || ""}
+          tunnel={tunnel}
+          connectInfo={connectInfo}
+          copiedKey={copiedKey}
+          onCopy={handleCopyText}
+          onConnected={loadAll}
+          onNotify={notify}
+          onClose={() => setShowWizard(false)}
+        />
       )}
 
-      {/* Backup & Export Modal */}
       {showBackup && (
-        <div className="modal-backdrop" onClick={() => setShowBackup(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ margin: 0 }}>Сохранение БД, переписок и истории ИИ</h3>
-            <div style={{ fontSize: 13, color: "var(--muted)" }}>
-              Все данные автоматически сохраняются в <code>./data/meshmind_db.json</code>. Вы также можете скачать полную резервную копию или отдельные отчёты.
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <a className="btn primary" href="/api/export/db">
-                <Download size={14} />
-                Скачать полный бэкап БД + файлы (.json)
-              </a>
-              <a className="btn" href="/api/export/chat">
-                <Download size={14} />
-                Скачать переписку чата (.md)
-              </a>
-              <a className="btn" href="/api/export/ai-history">
-                <Download size={14} />
-                Скачать историю общения с ИИ (.md)
-              </a>
-            </div>
-
-            <label className="dropzone">
-              <strong>Восстановить из бэкапа (.json)</strong>
-              <div className="mono">Восстанавливает базу знаний, категории, чат и историю ИИ</div>
-              <input
-                type="file"
-                accept=".json"
-                hidden
-                onChange={(e) => handleImportBackup(e.target.files?.[0])}
-              />
-            </label>
-            {backupMsg && <div className="mono" style={{ color: "var(--green)" }}>{backupMsg}</div>}
-
-            <div className="row-gap" style={{ justifyContent: "flex-end" }}>
-              <button className="btn" type="button" onClick={() => setShowBackup(false)}>
-                Закрыть
-              </button>
-            </div>
-          </div>
-        </div>
+        <BackupModal
+          onClose={() => setShowBackup(false)}
+          onImported={loadAll}
+          onNotify={notify}
+        />
       )}
 
-      {/* Interactive 5-Section Help Center Modal */}
       {showGuide && (
-        <div className="modal-backdrop" onClick={() => setShowGuide(false)}>
-          <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <h3 style={{ margin: 0 }}>Интерактивный справочник и пошаговые инструкции</h3>
-              <button className="btn primary sm" type="button" onClick={() => setShowGuide(false)}>
-                Готово
-              </button>
-            </div>
-
-            <div className="readiness-row">
-              <span className={`pill ${models.length > 0 ? "green" : "amber"}`}>
-                Ollama: {models.length > 0 ? `${models.length} мод. (${modelRuntime.profile})` : "Fallback"}
-              </span>
-              <span className={`pill ${tunnel.cloudflaredInstalled ? "green" : ""}`}>
-                cloudflared: {tunnel.cloudflaredInstalled ? "готов к работе" : "автоустановка 1-клик"}
-              </span>
-              <span className="pill green">
-                E2EE: X25519 + AES-GCM ({status?.node.fingerprint || "..."})
-              </span>
-            </div>
-
-            <div className="help-layout">
-              <div className="help-sidebar">
-                {[
-                  { id: "start", title: "1. Быстрый старт" },
-                  { id: "graph", title: "2. Граф и CRUD" },
-                  { id: "ai", title: "3. ИИ и VRAM" },
-                  { id: "wan", title: "4. Без общего Wi-Fi" },
-                  { id: "backup", title: "5. Бэкапы и E2EE" }
-                ].map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`help-nav-btn ${guideSection === s.id ? "active" : ""}`}
-                    onClick={() => setGuideSection(s.id as typeof guideSection)}
-                  >
-                    {s.title}
-                  </button>
-                ))}
-              </div>
-
-              <div className="help-content">
-                {guideSection === "start" && (
-                  <>
-                    <div className="step-card">
-                      <div className="step-num">01</div>
-                      <div>
-                        <strong>Задайте никнейм</strong>
-                        <div className="mono">
-                          Никнейм автоматически привязывается к вашим заметкам, сообщениям в P2P-чате и запросам к ИИ. Изменить можно в любой момент в шапке.
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">02</div>
-                      <div>
-                        <strong>Откройте «Подключить друга»</strong>
-                        <div className="mono">
-                          В одном Wi-Fi достаточно показать QR-код. В разных сетях нажмите «Включить интернет-доступ (1 клик)» и перешлите другу короткий код MESH-...
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">03</div>
-                      <div>
-                        <strong>Начните работу с графом и AI</strong>
-                        <div className="mono">
-                          Все материалы, ручные связи, переписки и история ИИ синхронизируются по зашифрованным P2P-каналам автоматически.
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {guideSection === "graph" && (
-                  <>
-                    <div className="step-card">
-                      <div className="step-num">01</div>
-                      <div>
-                        <strong>Создание и редактирование узлов</strong>
-                        <div className="mono">
-                          Нажмите «Новый материал» или сделайте двойной клик по пустому месту на графе. Выберите категорию, тему и теги — все фильтры синхронизированы с канвасом.
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">02</div>
-                      <div>
-                        <strong>Удаление с P2P-надгробиями (Tombstones)</strong>
-                        <div className="mono">
-                          Кнопка корзины в инспекторе удаляет узел локально и рассылает отметку удаления по всей P2P-сети, чтобы удалённый материал не возвращался при следующей синхронизации.
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">03</div>
-                      <div>
-                        <strong>Полный CRUD связей на графе</strong>
-                        <div className="mono">
-                          Нажмите «Режим связи» и кликните по двум узлам (или добавьте связь прямо в инспекторе). Подпись ручных связей можно переименовать, а лишние авто-связи — скрыть.
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {guideSection === "ai" && (
-                  <>
-                    <div className="step-card">
-                      <div className="step-num">01</div>
-                      <div>
-                        <strong>Сквозное переключение моделей</strong>
-                        <div className="mono">
-                          Выбор модели, GPU-пира или профиля ресурсов синхронизируется с командой по WebSocket: переписка и контекст RAG не сбрасываются.
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">02</div>
-                      <div>
-                        <strong>Профили ресурсов под 8 ГБ VRAM</strong>
-                        <div className="mono">
-                          «Эконом 2K» (2048 ctx, keep_alive 2m), «Баланс 4K» (4096 ctx, 5m) и «Макс 8K» (8192 ctx, 15m). Перед сменой модели старая автоматически выгружается из VRAM.
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">03</div>
-                      <div style={{ width: "100%" }}>
-                        <strong>Быстрая лёгкая модель (если мало VRAM)</strong>
-                        <div className="code-block" style={{ marginTop: 6 }}>
-                          <span>ollama pull qwen2.5:3b</span>
-                          <button
-                            className="btn btn-xs"
-                            type="button"
-                            onClick={() => handleCopyText("pull", "ollama pull qwen2.5:3b")}
-                          >
-                            {copiedKey === "pull" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {guideSection === "wan" && (
-                  <>
-                    <div className="step-card">
-                      <div className="step-num">01</div>
-                      <div>
-                        <strong>Автоустановка Cloudflare Quick Tunnel</strong>
-                        <div className="mono">
-                          MeshMind сам скачает официальный бинарник cloudflared в ./data/bin при первом нажатии «Включить интернет-доступ» и выдаст HTTPS-адрес + код MESH-...
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">02</div>
-                      <div>
-                        <strong>Виртуальная локалка Tailscale / ZeroTier</strong>
-                        <div className="mono">
-                          Если на ПК установлен Tailscale или ZeroTier, MeshMind автоматически определяет VPN-интерфейс и подставляет его адрес в мастер подключения.
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {guideSection === "backup" && (
-                  <>
-                    <div className="step-card">
-                      <div className="step-num">01</div>
-                      <div>
-                        <strong>Сквозное шифрование (E2EE)</strong>
-                        <div className="mono">
-                          Сообщения, пересылка файлов и проксирование AI-запросов между пирами защищены ключами X25519 + AES-GCM-256.
-                        </div>
-                      </div>
-                    </div>
-                    <div className="step-card">
-                      <div className="step-num">02</div>
-                      <div>
-                        <strong>Экспорт и импорт базы знаний</strong>
-                        <div className="mono">
-                          В разделе «Бэкап» можно скачать полный дамп базы знаний (.json), переписку (.md) и историю ИИ (.md) или восстановить состояние на новом ПК.
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <HelpCenterModal
+          modelsCount={models.length}
+          modelRuntime={modelRuntime}
+          tunnel={tunnel}
+          fingerprint={status?.node.fingerprint || ""}
+          copiedKey={copiedKey}
+          onCopy={handleCopyText}
+          onClose={() => setShowGuide(false)}
+        />
       )}
 
       {/* Corner Toast Notifications */}

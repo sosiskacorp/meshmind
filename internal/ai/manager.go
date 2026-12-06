@@ -162,32 +162,35 @@ func (rm *ResourceManager) Runtime() RuntimeState {
 	}
 }
 
+func (rm *ResourceManager) postChat(ctx context.Context, payload map[string]any, timeout time.Duration) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, rm.ollama.baseURL+"/api/chat", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
 // UnloadModel instructs Ollama to immediately release a model from VRAM (keep_alive: 0).
 func (rm *ResourceManager) UnloadModel(ctx context.Context, model string) error {
 	if strings.TrimSpace(model) == "" {
 		return nil
 	}
-	payload := map[string]any{
+	return rm.postChat(ctx, map[string]any{
 		"model":      model,
 		"keep_alive": 0,
 		"messages":   []any{},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rm.ollama.baseURL+"/api/chat", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c := &http.Client{Timeout: 8 * time.Second}
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
-	}
-	_ = resp.Body.Close()
-	return nil
+	}, 8*time.Second)
 }
 
 // UnloadAll frees all currently loaded models from GPU VRAM.
@@ -249,24 +252,14 @@ func (rm *ResourceManager) SwitchModel(ctx context.Context, peerID, model, profi
 
 	// Pre-warm newly selected local model with selected num_ctx & keep_alive
 	if peerID == "local" && modelChanged {
-		warmCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		payload := map[string]any{
+		_ = rm.postChat(ctx, map[string]any{
 			"model":      model,
 			"keep_alive": prof.KeepAlive,
 			"options": map[string]any{
 				"num_ctx":   prof.NumCtx,
 				"num_batch": prof.NumBatch,
 			},
-		}
-		if raw, err := json.Marshal(payload); err == nil {
-			if req, err := http.NewRequestWithContext(warmCtx, http.MethodPost, rm.ollama.baseURL+"/api/chat", bytes.NewReader(raw)); err == nil {
-				req.Header.Set("Content-Type", "application/json")
-				if resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req); err == nil {
-					_ = resp.Body.Close()
-				}
-			}
-		}
-		cancel()
+		}, 20*time.Second)
 	}
 
 	rm.mu.Lock()

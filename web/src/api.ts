@@ -260,51 +260,47 @@ function buildFilterQS(f?: KBFilterParams): string {
   return s ? `?${s}` : "";
 }
 
-export async function getStatus(): Promise<StatusResponse> {
-  const r = await fetch("/api/status");
-  if (!r.ok) throw new Error("Failed to load status");
-  return r.json();
+async function requestJSON<T>(url: string, init?: RequestInit, fallbackError?: string): Promise<T> {
+  const r = await fetch(url, init);
+  if (!r.ok) {
+    throw new Error(fallbackError || (await r.text()));
+  }
+  return r.json() as Promise<T>;
 }
 
-export async function getGraph(filters?: KBFilterParams): Promise<GraphData> {
-  const r = await fetch(`/api/graph${buildFilterQS(filters)}`);
-  if (!r.ok) throw new Error("Failed to load graph");
-  return r.json();
+function sendJSON<T>(url: string, method: "POST" | "PUT" | "DELETE", body?: unknown): Promise<T> {
+  const init: RequestInit = { method };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = typeof body === "string" ? body : JSON.stringify(body);
+  }
+  return requestJSON<T>(url, init);
 }
 
-export async function getTaxonomy(): Promise<TaxonomyResponse> {
-  const r = await fetch("/api/kb/taxonomy");
-  if (!r.ok) throw new Error("Failed to load taxonomy");
-  return r.json();
+async function requestOrFallback<T>(url: string, fallback: T, init?: RequestInit): Promise<T> {
+  const r = await fetch(url, init);
+  return r.ok ? (r.json() as Promise<T>) : fallback;
 }
 
-export async function getMaterials(filters?: KBFilterParams): Promise<MaterialView[]> {
-  const r = await fetch(`/api/kb/materials${buildFilterQS(filters)}`);
-  if (!r.ok) return [];
-  return r.json();
-}
+export const getStatus = (): Promise<StatusResponse> =>
+  requestJSON("/api/status", undefined, "Failed to load status");
 
-export async function createCategory(name: string, color = "#38bdf8"): Promise<Category> {
-  const r = await fetch("/api/kb/categories", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, color })
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+export const getGraph = (filters?: KBFilterParams): Promise<GraphData> =>
+  requestJSON(`/api/graph${buildFilterQS(filters)}`, undefined, "Failed to load graph");
 
-export async function createTopic(name: string, categoryId: string): Promise<Topic> {
-  const r = await fetch("/api/kb/topics", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, categoryId })
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+export const getTaxonomy = (): Promise<TaxonomyResponse> =>
+  requestJSON("/api/kb/taxonomy", undefined, "Failed to load taxonomy");
 
-export async function createMaterial(payload: {
+export const getMaterials = (filters?: KBFilterParams): Promise<MaterialView[]> =>
+  requestOrFallback(`/api/kb/materials${buildFilterQS(filters)}`, []);
+
+export const createCategory = (name: string, color = "#38bdf8"): Promise<Category> =>
+  sendJSON("/api/kb/categories", "POST", { name, color });
+
+export const createTopic = (name: string, categoryId: string): Promise<Topic> =>
+  sendJSON("/api/kb/topics", "POST", { name, categoryId });
+
+export const createMaterial = (payload: {
   title: string;
   content: string;
   categoryId: string;
@@ -312,17 +308,9 @@ export async function createMaterial(payload: {
   tags: string[];
   authorId: string;
   authorName: string;
-}): Promise<MaterialView> {
-  const r = await fetch("/api/kb/materials", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+}): Promise<MaterialView> => sendJSON("/api/kb/materials", "POST", payload);
 
-export async function updateMaterial(
+export const updateMaterial = (
   id: string,
   payload: {
     title: string;
@@ -333,50 +321,22 @@ export async function updateMaterial(
     editorId: string;
     editorName: string;
   }
-): Promise<MaterialView> {
-  const r = await fetch(`/api/kb/materials/${encodeURIComponent(id)}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+): Promise<MaterialView> => sendJSON(`/api/kb/materials/${encodeURIComponent(id)}`, "PUT", payload);
 
-export async function deleteMaterial(id: string): Promise<{ deleted: boolean }> {
-  const r = await fetch(`/api/kb/materials/${encodeURIComponent(id)}`, {
-    method: "DELETE"
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+export const deleteMaterial = (id: string): Promise<{ deleted: boolean }> =>
+  sendJSON(`/api/kb/materials/${encodeURIComponent(id)}`, "DELETE");
 
-export async function createEdge(
+export const createEdge = (
   source: string,
   target: string,
   label: string,
   creator: string
-): Promise<CustomEdge> {
-  const r = await fetch("/api/kb/edges", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ source, target, label, creator })
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+): Promise<CustomEdge> => sendJSON("/api/kb/edges", "POST", { source, target, label, creator });
 
-export async function updateEdge(id: string, label: string): Promise<CustomEdge> {
-  const r = await fetch(`/api/kb/edges/${encodeURIComponent(id)}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ label })
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+export const updateEdge = (id: string, label: string): Promise<CustomEdge> =>
+  sendJSON(`/api/kb/edges/${encodeURIComponent(id)}`, "PUT", { label });
 
-export async function deleteEdge(
+export function deleteEdge(
   id?: string,
   source?: string,
   target?: string
@@ -386,91 +346,62 @@ export async function deleteEdge(
   if (target) p.set("target", target);
   const qs = p.toString() ? `?${p.toString()}` : "";
   const url = id ? `/api/kb/edges/${encodeURIComponent(id)}${qs}` : `/api/kb/edges${qs}`;
-  const r = await fetch(url, { method: "DELETE" });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
+  return sendJSON(url, "DELETE");
 }
 
-export async function syncKBWithPeers(): Promise<{ merged: number }> {
-  const r = await fetch("/api/sync/pull", { method: "POST" });
-  if (!r.ok) return { merged: 0 };
-  return r.json();
-}
+export const syncKBWithPeers = (): Promise<{ merged: number }> =>
+  requestOrFallback("/api/sync/pull", { merged: 0 }, { method: "POST" });
 
-export async function searchHybrid(q: string): Promise<SearchHit[]> {
-  const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-  if (!r.ok) return [];
-  return r.json();
-}
+export const searchHybrid = (q: string): Promise<SearchHit[]> =>
+  requestOrFallback(`/api/search?q=${encodeURIComponent(q)}`, []);
 
-export async function getAIModels(): Promise<{
+export const getAIModels = (): Promise<{
   available: boolean;
   models: string[];
   peers: Peer[];
   modelStatus: ModelStatus;
-}> {
-  const r = await fetch("/api/ai/models");
-  if (!r.ok) return { available: false, models: [], peers: [], modelStatus: { busy: false, queueLength: 0 } };
-  return r.json();
-}
+}> =>
+  requestOrFallback("/api/ai/models", {
+    available: false,
+    models: [],
+    peers: [],
+    modelStatus: { busy: false, queueLength: 0 }
+  });
 
-export async function getAIHistory(): Promise<AITurn[]> {
-  const r = await fetch("/api/ai/history");
-  if (!r.ok) return [];
-  return r.json();
-}
+export const getAIHistory = (): Promise<AITurn[]> => requestOrFallback("/api/ai/history", []);
 
-export async function askRAG(
+export const askRAG = (
   question: string,
   model: string,
   peerId: string,
   userName: string,
   userId: string,
   requestId: string
-): Promise<AskResponse> {
-  const r = await fetch("/api/ai/ask", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, model, peerId, userName, userId, requestId })
-  });
-  if (!r.ok) throw new Error("AI request failed");
-  return r.json();
-}
+): Promise<AskResponse> =>
+  requestJSON(
+    "/api/ai/ask",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, model, peerId, userName, userId, requestId })
+    },
+    "AI request failed"
+  );
 
-export async function cancelAIRequest(requestId: string): Promise<{ cancelled: boolean }> {
-  const r = await fetch("/api/ai/cancel", {
+export const cancelAIRequest = (requestId: string): Promise<{ cancelled: boolean }> =>
+  requestOrFallback("/api/ai/cancel", { cancelled: false }, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ requestId })
   });
-  if (!r.ok) return { cancelled: false };
-  return r.json();
-}
 
-export async function importBackupDB(jsonText: string): Promise<{ ok: boolean; documents: number }> {
-  const r = await fetch("/api/import/db", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: jsonText
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+export const importBackupDB = (jsonText: string): Promise<{ ok: boolean; documents: number }> =>
+  sendJSON("/api/import/db", "POST", jsonText);
 
-export async function getPeers(): Promise<{ self: Peer; peers: Peer[] }> {
-  const r = await fetch("/api/peers");
-  return r.json();
-}
+export const getPeers = (): Promise<{ self: Peer; peers: Peer[] }> => requestJSON("/api/peers");
 
-export async function connectPeer(address: string): Promise<Peer> {
-  const r = await fetch("/api/peers/connect", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ address })
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+export const connectPeer = (address: string): Promise<Peer> =>
+  sendJSON("/api/peers/connect", "POST", { address });
 
 export async function startTunnel(autoDownload = true): Promise<TunnelStatus> {
   const r = await fetch("/api/tunnel/start", {
@@ -481,48 +412,29 @@ export async function startTunnel(autoDownload = true): Promise<TunnelStatus> {
   return r.json();
 }
 
-export async function getConnectInfo(): Promise<ConnectInfo> {
-  const r = await fetch("/api/connect/info");
-  if (!r.ok) throw new Error("Failed to load connect info");
-  return r.json();
-}
+export const getConnectInfo = (): Promise<ConnectInfo> =>
+  requestJSON("/api/connect/info", undefined, "Failed to load connect info");
 
-export async function getAIRuntime(): Promise<ModelRuntime> {
-  const r = await fetch("/api/ai/runtime");
-  if (!r.ok) {
-    return {
-      activePeerId: "local",
-      activeModel: "",
-      profile: "balanced",
-      switching: false,
-      loadedModels: [],
-      totalVramBytes: 0,
-      availableModels: []
-    };
-  }
-  return r.json();
-}
+export const getAIRuntime = (): Promise<ModelRuntime> =>
+  requestOrFallback("/api/ai/runtime", {
+    activePeerId: "local",
+    activeModel: "",
+    profile: "balanced",
+    switching: false,
+    loadedModels: [],
+    totalVramBytes: 0,
+    availableModels: []
+  });
 
-export async function switchAIModel(
+export const switchAIModel = (
   peerId: string,
   model: string,
   profile: string,
   switchedBy: string
-): Promise<ModelRuntime> {
-  const r = await fetch("/api/ai/switch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ peerId, model, profile, switchedBy })
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+): Promise<ModelRuntime> =>
+  sendJSON("/api/ai/switch", "POST", { peerId, model, profile, switchedBy });
 
-export async function unloadAIModels(): Promise<ModelRuntime> {
-  const r = await fetch("/api/ai/unload", { method: "POST" });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
+export const unloadAIModels = (): Promise<ModelRuntime> => sendJSON("/api/ai/unload", "POST");
 
 export async function stopTunnel(): Promise<TunnelStatus> {
   const r = await fetch("/api/tunnel/stop", { method: "POST" });
@@ -538,21 +450,13 @@ export async function setCustomTunnelUrl(url: string): Promise<TunnelStatus> {
   return r.json();
 }
 
-export async function getFiles(): Promise<VaultFile[]> {
-  const r = await fetch("/api/files");
-  return r.json();
-}
+export const getFiles = (): Promise<VaultFile[]> => requestJSON("/api/files");
 
-export async function uploadFile(file: File, uploader: string): Promise<VaultFile> {
+export function uploadFile(file: File, uploader: string): Promise<VaultFile> {
   const fd = new FormData();
   fd.append("file", file);
   fd.append("uploader", uploader);
-  const r = await fetch("/api/files/upload", { method: "POST", body: fd });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
+  return requestJSON("/api/files/upload", { method: "POST", body: fd });
 }
 
-export async function getChatHistory(): Promise<ChatMessage[]> {
-  const r = await fetch("/api/chat");
-  return r.json();
-}
+export const getChatHistory = (): Promise<ChatMessage[]> => requestJSON("/api/chat");
